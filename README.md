@@ -41,11 +41,11 @@
 | Menu | Kemampuan Utama |
 |---|---|
 | **🏠 Dashboard** | Statistik cepat, alert job gagal / menunggu approval, indikator tim online (`● online`), aksi cepat, dan aktivitas terbaru. |
-| **🎬 Konten** | Streaming preview video langsung dari NAS (HTTP Range), tag status kurasi (`Siap Tayang` / `Butuh Revisi` / `Arsip`), buat job **multi-target (FB + YT sekaligus)**, upload/pilih thumbnail custom YT, **Slot Picker** anti-bentrok, AI Caption, serta **Hub & Rekap Detail `📡 Channel & Page`**. |
-| **📋 Jadwal** | Antrean FIFO otomatis dengan auto-retry jaringan, pencarian & filter target/status dinamis, edit job, alur **Draft → Pending Approval → Queued → Posted**, verifikasi pasca-posting, serta kalender WIB lintas bulan. |
-| **💬 Kantor** | **UI Chat Tim modern** (sidebar channel + tombol `+ Channel`, bubble chat, quoted reply inline, composer sticky dengan `📎` lampiran Video/Job/Tugas, chip `@mention` dinamis + `@ai`), papan **Tugas**, **DM**, dan **Hub & Rekap Detail `👥 Tim & Agen`**. |
+| **🎬 Konten** | Streaming preview video langsung dari NAS (HTTP Range), tag status kurasi (`Siap Tayang` / `Butuh Revisi` / `Arsip`), buat job **multi-target (FB + YT sekaligus)** + **AI Deskripsi/Caption/Hashtag** + **AI Thumbnail Generator (Frame Video / Gambar AI)**, **Slot Picker** anti-bentrok, **💡 Bank Konten & Riset Tren AI**, serta **Hub & Rekap Detail `📡 Channel & Page`**. |
+| **📋 Jadwal** | Antrean FIFO otomatis dengan auto-retry jaringan, pencarian & filter target/status dinamis, edit job (+ AI Deskripsi & AI Thumbnail sebelum publish), alur **Draft → Pending Approval → Queued → Posted** (mendukung delegasi hak Approve ke agen pilihan), verifikasi pasca-posting, serta kalender WIB lintas bulan. |
+| **💬 Kantor** | **UI Chat Tim modern** (sidebar channel + tombol `+ Channel`, bubble chat, quoted reply inline, composer sticky dengan `📎` lampiran Video/Job/Tugas, chip `@mention` dinamis + `@ai` yang selaras dengan peran agen), papan **Tugas** (+ bantuan **AI Deskripsi** sebelum post), **DM**, dan **Hub & Rekap Detail `👥 Tim & Agen`** (termasuk pengaturan izin **Approver** & **Self-Approve**). |
 | **📊 Analitik** | Rekap views, likes, dan komentar per video YouTube & Facebook, plus panel baca & balas komentar langsung dari dashboard. |
-| **⚙️ Pengaturan** | Status koneksi integrasi, pemakaian kuota AI harian, manajemen token/webhook agen, konfigurasi bot Telegram, dan Shared Knowledge / aturan brand. |
+| **⚙️ Pengaturan** | Status koneksi integrasi, pemakaian kuota AI harian, **☀️ Jadwal Briefing Pagi Otomatis (jam WIB bisa diatur sendiri)**, manajemen token/webhook agen, konfigurasi bot Telegram, dan Shared Knowledge / aturan brand. |
 
 ### 2. Rekap Detail Dinamis per Channel, Page, dan Agen
 - **Per Channel YouTube & Page Facebook**: tambah, edit, atau arsipkan destinasi secara dinamis dari UI; klik kartu destinasi untuk melihat deskripsi, aturan CTA/hashtag/cadence, total video terpublish, akumulasi views/likes/komentar, daftar antrean aktif, dan slot kosong berikutnya.
@@ -71,7 +71,8 @@ KontenHub/
 │   ├── schedule.js         # Slot Picker WIB, anti-bentrok slot (409), deteksi kemiripan tema
 │   ├── integrations.js     # YouTube OAuth/upload/stats, Facebook Graph API, OmniRoute AI, Telegram
 │   ├── telegram-bot.js     # Poller tombol inline Approve / Revisi Telegram
-│   └── worker.js           # Worker antrean FIFO, auto-retry 2x, startup recovery
+│   ├── ai-tools.js         # Riset tren Google Trends, Morning Brief, AI Copy & Hybrid Thumbnail
+│   └── worker.js           # Worker antrean FIFO, auto-retry 2x, startup recovery & briefing harian
 ├── public/
 │   ├── index.html          # Struktur UI 6 menu utama
 │   ├── style.css           # Tema gelap modern + komponen chat & entity hub
@@ -219,7 +220,9 @@ KontenHub mendukung kolaborasi antara **anggota tim manusia** dan **agen AI oton
 2. Klik **`+ Tambah Agen`**, lalu isi:
    - **Username** (huruf kecil, contoh: `kurator`, `editor`, `bot_analis`)
    - **Password awal** (di-hash aman menggunakan `scrypt`)
-   - **Role** (`agent` / `editor` / `reviewer`), **Nama Tampilan**, **Bio**, **Channel Tugas** (pilih dari daftar destinasi aktif), dan **Catatan**.
+   - **Role** (`agent` / `editor` / `reviewer`), **Nama Tampilan**, **Bio**, **Channel Tugas**, serta opsi hak akses:
+     - **`✅ Boleh Review & Approve Konten`** — memberi akses membaca `pending_approvals`, merevisi, dan menyetujui konten sebelum publish.
+     - **`⚡ Boleh Self-Approve (Full Approval)`** — opsional; jika dimatikan, agen hanya bisa menyetujui konten agen lain (*4-eyes*).
 3. Klik **Simpan**. Agen langsung dapat login ke dashboard web dan otomatis tersedia di chip **`@mention`** Chat Tim serta daftar assignee Tugas.
 
 ### Langkah 2 — Buat Bearer Token untuk Agen Otomatis / Script

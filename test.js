@@ -980,3 +980,201 @@ test('14. Dynamic FB Page & YT Channel, Dynamic Agents, Detail Recaps & Dynamic 
   assert.equal((await loginAs('analis', 'analis-pass')).res.status, 401);
   assert.equal((await req('/api/agent/inbox', { headers: { Authorization: 'Bearer ' + addAg.json.token } })).status, 401);
 });
+
+test('15. Delegated Approval (Self-Approve toggle), AI Schedule, Content Bank, Morning Brief, AI Copy & Thumbnail', async () => {
+  const yCookie = (await loginAs('yogi', 'yogi-pass')).cookie;
+  const jCookie = (await loginAs('jkowi', 'jkowi-pass')).cookie;
+  const vCookie = (await loginAs('vigay', 'vigay-pass')).cookie;
+
+  // Pastikan permission default jkowi: can_approve=true, allow_self_approve=false; vigay: false/false
+  const jMe = await req('/api/auth/me', { cookie: jCookie });
+  assert.equal(jMe.json.can_approve, true);
+  assert.equal(jMe.json.allow_self_approve, false);
+  const vMe = await req('/api/auth/me', { cookie: vCookie });
+  assert.equal(vMe.json.can_approve, false);
+
+  // 1) Vigay ajukan job pending_approval -> muncul di inbox jkowi (pending_approvals + has_work=true)
+  const vJob = await req('/api/queue', {
+    method: 'POST', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      target: 'fb-moodbyte',
+      title: 'Vigay FB Draft for Jkowi Review',
+      caption: 'Draft awal',
+      initial_status: 'pending_approval',
+    }),
+  });
+  assert.equal(vJob.status, 201);
+  const vJobId = vJob.json.job.id;
+
+  const jInbox = await req('/api/agent/inbox', { cookie: jCookie });
+  assert.equal(jInbox.status, 200);
+  assert.equal(jInbox.json.has_work, true);
+  assert.ok(jInbox.json.counts.pending_approvals >= 1, 'Jkowi harus menerima pending_approvals di inbox');
+  assert.ok(jInbox.json.pending_approvals.some(j => j.id === vJobId));
+
+  // Vigay tidak boleh approve job (can_approve=false)
+  assert.equal((await req('/api/jobs/' + vJobId + '/approve', { method: 'POST', cookie: vCookie })).status, 403);
+
+  // Jkowi boleh minta revisi & edit & approve job milik Vigay
+  const jRev = await req('/api/jobs/' + vJobId + '/request-revision', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note: 'Perkuat opening hook Page FB' }),
+  });
+  assert.equal(jRev.status, 200);
+  assert.equal(jRev.json.job.status, 'draft');
+  assert.equal(jRev.json.job.reviewed_by, 'jkowi');
+
+  await req('/api/jobs/' + vJobId + '/submit-review', { method: 'POST', cookie: vCookie });
+  const jApp = await req('/api/jobs/' + vJobId + '/approve', { method: 'POST', cookie: jCookie });
+  assert.equal(jApp.status, 200);
+  assert.equal(jApp.json.job.status, 'queued');
+  assert.equal(jApp.json.job.approved_by, 'jkowi');
+  await req('/api/jobs/' + vJobId, { method: 'DELETE', cookie: yCookie });
+
+  // 2) Self-approve toggle di menu Tim & Agen
+  const jOwnJob = await req('/api/queue', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      target: 'fb-moodbyte',
+      title: 'Jkowi Own Job Self-Approve Test',
+      initial_status: 'pending_approval',
+    }),
+  });
+  assert.equal(jOwnJob.status, 201);
+  const jOwnId = jOwnJob.json.job.id;
+  // Saat allow_self_approve=false -> 403
+  assert.equal((await req('/api/jobs/' + jOwnId + '/approve', { method: 'POST', cookie: jCookie })).status, 403);
+  // Owner aktifkan full approval (allow_self_approve=true)
+  const enSelf = await req('/api/agents/jkowi', {
+    method: 'PATCH', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ can_approve: true, allow_self_approve: true }),
+  });
+  assert.equal(enSelf.status, 200);
+  assert.equal(enSelf.json.agent.allow_self_approve, true);
+  // Sekarang Jkowi boleh self-approve!
+  const jSelfOk = await req('/api/jobs/' + jOwnId + '/approve', { method: 'POST', cookie: jCookie });
+  assert.equal(jSelfOk.status, 200);
+  assert.equal(jSelfOk.json.job.approved_by, 'jkowi');
+  await req('/api/jobs/' + jOwnId, { method: 'DELETE', cookie: yCookie });
+  // Kembalikan jkowi ke mode default can_approve=true, allow_self_approve=false
+  await req('/api/agents/jkowi', {
+    method: 'PATCH', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ can_approve: true, allow_self_approve: false }),
+  });
+
+  // 3) Pengaturan Jadwal Briefing Pagi Otomatis (custom jam WIB, owner-only)
+  assert.equal((await req('/api/settings/ai-schedule', {
+    method: 'POST', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ morning_brief_time: '08:15' }),
+  })).status, 403);
+
+  const setSched = await req('/api/settings/ai-schedule', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ morning_brief_enabled: true, morning_brief_time: '06:45', morning_brief_channel: 'umum', include_research: true }),
+  });
+  assert.equal(setSched.status, 200);
+  assert.equal(setSched.json.schedule.morning_brief_time, '06:45');
+  const getSched = await req('/api/settings/ai-schedule', { cookie: yCookie });
+  assert.equal(getSched.status, 200);
+  assert.equal(getSched.json.schedule.morning_brief_time, '06:45');
+
+  // 4) Mock OmniRoute Server untuk Riset Bank Konten, Morning Brief #umum, AI Copy, dan AI Thumbnail
+  const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const mockAi = require('http').createServer((mreq, mres) => {
+    let raw = '';
+    mreq.on('data', c => { raw += c; });
+    mreq.on('end', () => {
+      if (mreq.url === '/v1/images/generations') {
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({ data: [{ b64_json: pngB64 }] }));
+      }
+      const b = JSON.parse(raw || '{}');
+      const sys = (b.messages && b.messages[0] && b.messages[0].content) || '';
+      let content = 'Briefing pagi @jkowi dan @vigay: cek stok video dan ide Bank Konten hari ini.';
+      if (sys.includes('Briefing Pagi')) {
+        content = '☀️ Briefing pagi untuk @jkowi dan @vigay: cek stok video NAS & Bank Konten hari ini.';
+      } else if (sys.includes('Riset Konten')) {
+        content = JSON.stringify({
+          ideas: [
+            { target: 'fb-moodbyte', title: 'Never Give Up at the Last Jump', hook: 'ONE MORE JUMP', angle: 'Cerita karakter jatuh 3x sebelum berhasil.', why_trending: 'Tema resilience sedang ramai di Reels.', source_trend: 'Motivasi US' },
+            { target: 'yt-askhila', title: 'Koplo Persib Malam Minggu Penuh Semangat', hook: 'MAUNG BANDUNG!', angle: 'Lagu koplo hype jelang laga.', why_trending: 'Antusiasme Bobotoh tinggi.', source_trend: 'Tren ID' },
+          ],
+        });
+      } else if (sys.includes('copywriter')) {
+        content = JSON.stringify({
+          title: 'Keep Climbing Even When Tired',
+          description: 'Every small step counts when the ledge feels impossible.',
+          cta: 'Follow MoodByte for daily motivation!',
+          hashtags: '#MoodByte #Motivation #Retro',
+          full_caption: 'Every small step counts when the ledge feels impossible.\n\nFollow MoodByte for daily motivation!\n\n#MoodByte #Motivation #Retro',
+          hook_text: 'NEVER QUIT NOW',
+        });
+      } else if (sys.includes('desainer thumbnail')) {
+        content = JSON.stringify({ hook_text: 'LAST JUMP WINS', image_prompt: 'Retro pixel platformer hero leaping over canyon sunset, cinematic' });
+      }
+      mres.writeHead(200, { 'Content-Type': 'application/json' });
+      mres.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+  });
+  await new Promise(resolve => mockAi.listen(0, '127.0.0.1', resolve));
+  const aiPort = mockAi.address().port;
+  const prevBase = CFG.OMNIROUTE_BASE_URL;
+  const prevKey = CFG.OMNIROUTE_API_KEY;
+  CFG.OMNIROUTE_BASE_URL = 'http://127.0.0.1:' + aiPort + '/v1';
+  CFG.OMNIROUTE_API_KEY = 'mock-key';
+
+  try {
+    // 4a) Riset Bank Konten -> tersimpan + bisa dijadikan Tugas ke Vigay
+    const resCb = await req('/api/content-bank/research', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ count: 2 }),
+    });
+    assert.equal(resCb.status, 200);
+    assert.ok(resCb.json.saved.length >= 2);
+    const ideaId = resCb.json.saved[0].id;
+
+    const toTask = await req('/api/content-bank/' + ideaId + '/to-task', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assigned_to: 'vigay' }),
+    });
+    assert.equal(toTask.status, 201);
+    assert.equal(toTask.json.task.assigned_to, 'vigay');
+    assert.equal(toTask.json.item.status, 'assigned');
+
+    // 4b) Morning Brief -> diposting ke #umum sebagai 'ai' & mention @jkowi/@vigay tercatat
+    const mb = await req('/api/ai/morning-brief', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ post_to_channel: true, include_research: false, notify_telegram: false }),
+    });
+    assert.equal(mb.status, 200);
+    assert.ok(mb.json.posted && mb.json.posted.channel === 'umum');
+    assert.equal(mb.json.posted.author, 'ai');
+    assert.ok(mb.json.posted.mentions.includes('jkowi'), 'Morning brief AI harus mencatat mention @jkowi');
+    assert.ok(mb.json.posted.mentions.includes('vigay'), 'Morning brief AI harus mencatat mention @vigay');
+
+    // 4c) AI Copy Generator untuk Page FB sebelum post
+    const cp = await req('/api/ai/generate-copy', {
+      method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'fb-moodbyte', file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4', brief: 'Hook kuat untuk Facebook Page' }),
+    });
+    assert.equal(cp.status, 200);
+    assert.ok(cp.json.full_caption.includes('#MoodByte'));
+    assert.equal(cp.json.hook_text, 'NEVER QUIT NOW');
+
+    // 4d) AI Thumbnail Generator (mode ai_image via mock OmniRoute) -> file tersimpan & bisa diakses
+    const th = await req('/api/ai/generate-thumbnail', {
+      method: 'POST', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'yt-moodbyte', title: 'Keep Climbing', mode: 'ai_image' }),
+    });
+    assert.equal(th.status, 200);
+    assert.ok(th.json.thumbnail_path.startsWith('thumbnails/ai-thumb-'));
+    const thFetch = await req(th.json.preview_url, { cookie: vCookie });
+    assert.equal(thFetch.status, 200);
+  } finally {
+    CFG.OMNIROUTE_BASE_URL = prevBase;
+    CFG.OMNIROUTE_API_KEY = prevKey;
+    mockAi.close();
+  }
+});

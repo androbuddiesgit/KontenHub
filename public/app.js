@@ -1,8 +1,10 @@
 'use strict';
 
 var meUser = null;
+var mePerms = { can_approve: false, allow_self_approve: false };
 var videos = [], jobs = [], tasksCache = [], thumbnails = [], health = null;
 var destinationsCache = [], agentsCache = [], channelsCache = ['umum', 'moodbyte', 'askhila'];
+var contentBankCache = [];
 var videoUsage = {}, videoMeta = {}, knowledgeCache = {};
 var currentView = 'dashboard';
 var activeSubtabs = { content: 'channels', schedule: 'queue', office: 'discussions' };
@@ -26,6 +28,7 @@ window.addEventListener('error', function (ev) {
 function showLoginScreen(msg) {
   hideBoot();
   meUser = null;
+  mePerms = { can_approve: false, allow_self_approve: false };
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   document.body.classList.add('logged-out');
   document.getElementById('appView').classList.add('hidden');
@@ -106,7 +109,7 @@ function showSubtab(group, sub) {
     });
   }
   var map = {
-    content: ['channels', 'videos', 'create', 'ai'],
+    content: ['channels', 'videos', 'create', 'bank', 'ai'],
     schedule: ['queue', 'calendar'],
     office: ['discussions', 'agents', 'tasks', 'messages'],
   };
@@ -117,12 +120,13 @@ function showSubtab(group, sub) {
   if (group === 'content' && sub === 'channels') { loadDestinations(); loadAgents(); }
   if (group === 'content' && sub === 'videos') loadVideos();
   if (group === 'content' && sub === 'create') { loadDestinations(); loadVideos(); loadThumbnails(); loadKnowledge(); onTargetChange(); }
+  if (group === 'content' && sub === 'bank') { loadDestinations(); loadAgents(); loadContentBank(); }
   if (group === 'content' && sub === 'ai') { loadDestinations(); loadAiUsage(); loadKnowledge(); }
   if (group === 'schedule' && sub === 'queue') { loadDestinations(); loadJobs(); loadThumbnails(); }
   if (group === 'schedule' && sub === 'calendar') loadCalendar();
   if (group === 'office' && sub === 'discussions') { loadAgents(); loadDiscussions(currentChannel, true); loadOfficeOverview(); }
   if (group === 'office' && sub === 'agents') { loadAgents(); loadDestinations(); }
-  if (group === 'office' && sub === 'tasks') { loadAgents(); loadTasks(); }
+  if (group === 'office' && sub === 'tasks') { loadDestinations(); loadAgents(); loadTasks(); }
   if (group === 'office' && sub === 'messages') { loadAgents(); loadMessages(); }
 }
 
@@ -131,6 +135,7 @@ function showView(v, sub) {
     channels: ['content', 'channels'],
     videos: ['content', 'videos'],
     create: ['content', 'create'],
+    bank: ['content', 'bank'],
     ai: ['content', 'ai'],
     queue: ['schedule', 'queue'],
     calendar: ['schedule', 'calendar'],
@@ -163,7 +168,7 @@ function showView(v, sub) {
   else if (v === 'schedule') showSubtab('schedule', sub || activeSubtabs.schedule);
   else if (v === 'office') showSubtab('office', sub || activeSubtabs.office);
   else if (v === 'analytics') loadAnalytics(false);
-  else if (v === 'status') { loadHealth(); loadAiUsage(); loadKnowledge(); loadTelegramStatus(); loadAgentSettings(); loadAiModelSettings(false); }
+  else if (v === 'status') { loadHealth(); loadAiUsage(); loadKnowledge(); loadTelegramStatus(); loadAgentSettings(); loadAiModelSettings(false); loadAiScheduleSettings(); }
 }
 
 document.querySelectorAll('.nav button').forEach(function (b) {
@@ -217,6 +222,10 @@ document.addEventListener('click', function (e) {
   else if (act === 'taskCancel') taskCancel(id);
   else if (act === 'taskComment') taskComment(id);
   else if (act === 'taskToJob') taskToJob(id);
+  else if (act === 'taskAiCopy') taskAiCopy(id);
+  else if (act === 'cbToTask') cbToTask(id);
+  else if (act === 'cbMarkProduced') cbMarkProduced(id);
+  else if (act === 'cbDelete') cbDelete(id);
 });
 
 // ---- Notifications & Online Presence Polling ----
@@ -813,7 +822,8 @@ function loadTasks() {
       if (t.status === 'claimed') h += '<button class="ghost" data-act="taskProgress" data-id="' + esc(t.id) + '">Mulai Kerjakan</button>';
       if (t.status === 'blocked') h += '<button class="ghost" data-act="taskProgress" data-id="' + esc(t.id) + '">Lanjutkan</button>';
       if (t.status === 'claimed' || t.status === 'in_progress') {
-        h += '<button class="ghost" data-act="taskSubmit" data-id="' + esc(t.id) + '">Serahkan Hasil</button>' +
+        h += '<button class="ghost" data-act="taskAiCopy" data-id="' + esc(t.id) + '">✨ Deskripsi AI</button>' +
+          '<button class="ghost" data-act="taskSubmit" data-id="' + esc(t.id) + '">Serahkan Hasil</button>' +
           '<button class="ghost" data-act="taskBlock" data-id="' + esc(t.id) + '">Blocked</button>';
       }
       if (t.status === 'submitted') {
@@ -913,6 +923,7 @@ function login() {
   }).then(function (d) {
     if (d.ok) {
       meUser = d.user;
+      mePerms = { can_approve: !!d.can_approve, allow_self_approve: !!d.allow_self_approve };
       document.getElementById('lmsg').textContent = '';
       enterApp();
     } else {
@@ -1139,7 +1150,12 @@ function uploadThumbnailFile(input, selectId, msgId) {
       if (d.thumbnail) {
         document.getElementById(msgId).textContent = 'Thumbnail terupload: ' + d.thumbnail.name;
         loadThumbnails();
-        setTimeout(function () { document.getElementById(selectId).value = d.thumbnail.path; }, 200);
+        setTimeout(function () {
+          var el = document.getElementById(selectId);
+          if (el) el.value = d.thumbnail.path;
+          var prevId = selectId === 'ej-thumb' ? 'ej-thumb-preview' : 'f-thumb-preview';
+          updateThumbPreview(selectId, prevId);
+        }, 200);
       } else {
         document.getElementById(msgId).textContent = d.error || 'gagal upload';
       }
@@ -1384,7 +1400,8 @@ function renderJobs() {
       if (j.retry_after) res += '<div class="muted" style="font-size:12px">Auto-retry #' + (j.retry_count || 1) + ' jam ' + esc(new Date(j.retry_after).toLocaleTimeString('id-ID')) + '</div>';
 
       var act = '<div class="row">';
-      if (j.status === 'pending_approval' && meUser === 'yogi') {
+      var canApproveThis = meUser === 'yogi' || (mePerms.can_approve && (mePerms.allow_self_approve || j.created_by !== meUser));
+      if (j.status === 'pending_approval' && canApproveThis) {
         act += '<button class="success" data-act="approveJob" data-id="' + esc(j.id) + '">✓ Setujui</button>';
         act += '<button class="ghost" data-act="reviseJob" data-id="' + esc(j.id) + '">Revisi</button>';
       }
@@ -1412,6 +1429,8 @@ function openEditJob(id) {
   var j = jobs.find(function (x) { return x.id === id; });
   if (!j) return;
   document.getElementById('ej-id').value = j.id;
+  var ejT = document.getElementById('ej-target'); if (ejT) ejT.value = j.target || '';
+  var ejF = document.getElementById('ej-file'); if (ejF) ejF.value = j.file || '';
   document.getElementById('ej-id-lbl').textContent = j.id + ' (' + j.target + ')';
   document.getElementById('ej-title').value = j.title || '';
   document.getElementById('ej-caption').value = j.caption || '';
@@ -1421,7 +1440,14 @@ function openEditJob(id) {
   document.getElementById('ej-thumb').value = j.thumbnail || '';
   document.getElementById('ej-sched').value = j.scheduled_at ? fmtDatetimeLocal(new Date(j.scheduled_at)) : '';
   document.getElementById('ej-dry').checked = !!j.dry_run;
-  document.getElementById('ej-yt-fields').classList.toggle('hidden', j.target === 'fb-moodbyte');
+  var dest = destinationsCache.find(function (d) { return d.id === j.target; });
+  var isFb = dest ? dest.platform === 'facebook' : String(j.target || '').indexOf('fb-') === 0;
+  document.getElementById('ej-yt-fields').classList.toggle('hidden', isFb);
+  var ejBrief = document.getElementById('ej-ai-brief'); if (ejBrief) ejBrief.value = '';
+  var ejAiMsg = document.getElementById('ej-ai-msg'); if (ejAiMsg) ejAiMsg.textContent = '';
+  var ejThMsg = document.getElementById('ej-thumb-msg'); if (ejThMsg) ejThMsg.textContent = '';
+  var ejThHook = document.getElementById('ej-thumb-hook'); if (ejThHook) ejThHook.value = '';
+  updateThumbPreview('ej-thumb', 'ej-thumb-preview');
   document.getElementById('ej-msg').textContent = '';
   document.getElementById('editJobCard').classList.remove('hidden');
   document.getElementById('editJobCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1735,12 +1761,12 @@ function syncDynamicDropdowns() {
     }
     tBox.innerHTML = html;
   }
-  ['q-target', 'a-target', 'dr-target'].forEach(function (id) {
+  ['q-target', 'a-target', 'dr-target', 'cb-target', 'cb-new-target', 't-ai-target'].forEach(function (id) {
     var sel = document.getElementById(id);
     if (!sel || !destinationsCache.length) return;
     var cur = sel.value;
-    var list = id === 'a-target' ? activeDests : destinationsCache;
-    var prefix = id === 'q-target' ? '<option value="">Semua target</option>' : '';
+    var list = (id === 'a-target' || id === 'cb-new-target' || id === 't-ai-target') ? activeDests : destinationsCache;
+    var prefix = (id === 'q-target' || id === 'cb-target') ? '<option value="">Semua target</option>' : '';
     sel.innerHTML = prefix + list.map(function (d) {
       return '<option value="' + esc(d.id) + '">' + esc(d.name) + ' (' + esc(d.id) + ')</option>';
     }).join('');
@@ -2030,6 +2056,10 @@ function saveDestDetail(destId) {
 function loadAgents() {
   api('/api/agents').then(function (d) {
     agentsCache = d.agents || [];
+    var meObj = agentsCache.find(function (x) { return x.username === meUser; });
+    if (meObj) {
+      mePerms = { can_approve: !!meObj.can_approve, allow_self_approve: !!meObj.allow_self_approve };
+    }
     syncDynamicDropdowns();
     var addBtn = document.getElementById('btnShowAddAgent');
     if (addBtn) addBtn.classList.toggle('hidden', meUser !== 'yogi');
@@ -2038,8 +2068,11 @@ function loadAgents() {
     grid.innerHTML = agentsCache.map(function (a) {
       var st = a.stats || {};
       var destPills = (a.destinations || []).map(function (x) { return '<span class="badge">' + esc(x.id) + '</span>'; }).join(' ') || '<span class="muted">belum ada channel</span>';
+      var permBadge = a.can_approve
+        ? (a.allow_self_approve ? '<span class="badge b-posted">⚡ Full Approver</span>' : '<span class="badge b-queued">✓ Approver</span>')
+        : '';
       return '<div class="entity-card' + (a.disabled ? ' inactive' : '') + '" data-act="openAgentDetail" data-agent="' + esc(a.username) + '">' +
-        '<div class="entity-title"><span><span class="dot' + (a.online ? ' on' : '') + '" style="margin-right:6px"></span>' + esc(a.display_name) + '</span><span class="badge">' + esc(a.role) + '</span></div>' +
+        '<div class="entity-title"><span><span class="dot' + (a.online ? ' on' : '') + '" style="margin-right:6px"></span>' + esc(a.display_name) + '</span><span class="row" style="gap:4px"><span class="badge">' + esc(a.role) + '</span>' + permBadge + '</span></div>' +
         '<div class="muted" style="font-size:12px"><code>@' + esc(a.username) + '</code> · ' + (a.online ? '<span class="ok">online</span>' : esc(fmtAgo(a.last_seen))) + (a.disabled ? ' · <b class="bad">NONAKTIF</b>' : '') + '</div>' +
         '<div class="muted" style="font-size:12px">' + esc(a.description || '—') + '</div>' +
         '<div>' + destPills + '</div>' +
@@ -2071,6 +2104,8 @@ function submitNewAgent() {
       role: document.getElementById('na-role').value,
       password: document.getElementById('na-pass').value,
       description: document.getElementById('na-desc').value,
+      can_approve: !!(document.getElementById('na-can-approve') && document.getElementById('na-can-approve').checked),
+      allow_self_approve: !!(document.getElementById('na-self-approve') && document.getElementById('na-self-approve').checked),
       generate_token: document.getElementById('na-gen-tok').checked,
     }),
   }).then(function (d) {
@@ -2080,6 +2115,8 @@ function submitNewAgent() {
       document.getElementById('na-name').value = '';
       document.getElementById('na-pass').value = '';
       document.getElementById('na-desc').value = '';
+      var ca = document.getElementById('na-can-approve'); if (ca) ca.checked = false;
+      var sa = document.getElementById('na-self-approve'); if (sa) sa.checked = false;
       toggleAddAgentForm(false);
       if (d.token) {
         document.getElementById('newAgentTokenBox').innerHTML =
@@ -2113,9 +2150,13 @@ function openAgentDetail(username) {
     var dests = d.destinations || [];
     var isOwner = meUser === 'yogi';
 
+    var permTag = a.can_approve
+      ? (a.allow_self_approve ? '<span class="badge b-posted">⚡ Full Approver</span>' : '<span class="badge b-queued">✓ Approver Konten</span>')
+      : '<span class="badge b-draft">Kontributor</span>';
+
     var h = '<div class="card">' +
       '<div class="row" style="justify-content:space-between;margin-bottom:8px">' +
-      '<div class="row"><button class="ghost" onclick="closeAgentDetail()">← Semua Tim &amp; Agen</button><h2 style="margin:0"><span class="dot' + (a.online ? ' on' : '') + '" style="margin-right:6px"></span>' + esc(a.display_name) + '</h2><span class="badge">' + esc(a.role) + '</span></div>' +
+      '<div class="row"><button class="ghost" onclick="closeAgentDetail()">← Semua Tim &amp; Agen</button><h2 style="margin:0"><span class="dot' + (a.online ? ' on' : '') + '" style="margin-right:6px"></span>' + esc(a.display_name) + '</h2><span class="badge">' + esc(a.role) + '</span>' + permTag + '</div>' +
       '<span class="muted"><code>@' + esc(a.username) + '</code> · ' + (a.online ? '<span class="ok">online</span>' : esc(fmtAgo(a.last_seen))) + '</span>' +
       '</div>' +
       (a.description ? '<p style="margin:6px 0">' + esc(a.description) + '</p>' : '') +
@@ -2144,6 +2185,12 @@ function openAgentDetail(username) {
         '<div class="row"><div style="flex:1"><label>Nama Tampilan</label><input id="ad-name" value="' + esc(a.display_name) + '"></div>' +
         '<div style="flex:1"><label>Peran (Role)</label><input id="ad-role" value="' + esc(a.role) + '"></div></div>' +
         '<label>Keterangan Tugas</label><input id="ad-desc" value="' + esc(a.description || '') + '">' +
+        (a.username !== 'yogi'
+          ? '<div class="row" style="margin:8px 0;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--bg)">' +
+            '<label style="margin:0"><input type="checkbox" id="ad-can-approve"' + (a.can_approve ? ' checked' : '') + ' style="width:auto"> ✅ Boleh Review, Revisi &amp; Approve Konten (sebelum publish)</label>' +
+            '<label style="margin:0"><input type="checkbox" id="ad-self-approve"' + (a.allow_self_approve ? ' checked' : '') + ' style="width:auto"> ⚡ Boleh Self-Approve (Full Approval — termasuk konten buatan sendiri)</label>' +
+            '</div>'
+          : '') +
         '<div class="row"><div style="flex:1"><label>Reset Password (kosongkan jika tetap)</label><input id="ad-pass" type="password" placeholder="password baru…"></div>' +
         (a.username !== 'yogi' ? '<div style="width:160px"><label style="display:block;margin-top:18px"><input type="checkbox" id="ad-dis"' + (a.disabled ? ' checked' : '') + ' style="width:auto"> Nonaktifkan Akun</label></div>' : '') + '</div>' +
         '<div class="row" style="margin-top:6px"><button class="primary" onclick="saveAgentDetail(\'' + esc(a.username) + '\')">Simpan Profil Agen</button><span id="ad-msg" class="muted"></span></div>' +
@@ -2169,12 +2216,16 @@ function saveAgentDetail(username) {
   if (passEl && passEl.value.trim()) payload.password = passEl.value.trim();
   var disEl = document.getElementById('ad-dis');
   if (disEl) payload.disabled = disEl.checked;
+  var caEl = document.getElementById('ad-can-approve');
+  if (caEl) payload.can_approve = caEl.checked;
+  var saEl = document.getElementById('ad-self-approve');
+  if (saEl) payload.allow_self_approve = saEl.checked;
   api('/api/agents/' + encodeURIComponent(username), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   }).then(function (d) {
-    if (d.ok) { if (msg) msg.textContent = 'Tersimpan ✓'; loadAgents(); }
+    if (d.ok) { if (msg) msg.textContent = 'Tersimpan ✓'; loadAgents(); openAgentDetail(username); }
     else if (msg) msg.textContent = 'Gagal: ' + (d.error || '');
   });
 }
@@ -2347,6 +2398,306 @@ function useCaption() {
   showView('content', 'create');
 }
 
+// ---- AI Copy Generator (Job, Edit Job & Tugas), Hybrid Thumbnail AI, Content Bank & Morning Brief Schedule ----
+function updateThumbPreview(inputId, previewId) {
+  var inp = document.getElementById(inputId);
+  var box = document.getElementById(previewId);
+  if (!inp || !box) return;
+  var val = String(inp.value || '').trim();
+  if (!val) { box.innerHTML = ''; return; }
+  box.innerHTML = '<img src="/api/thumbnails/view?path=' + encodeURIComponent(val) + '&t=' + Date.now() + '" alt="Preview thumbnail" style="max-width:320px;width:100%;border-radius:10px;border:1px solid var(--border)" onerror="this.style.display=\'none\'">' +
+    '<div class="muted" style="font-size:12px;margin-top:4px"><code>' + esc(val) + '</code></div>';
+}
+
+function generateJobCopyAi(mode) {
+  var isEdit = mode === 'edit';
+  var msgEl = document.getElementById(isEdit ? 'ej-ai-msg' : 'f-ai-msg');
+  var targets = isEdit
+    ? [document.getElementById('ej-target') ? document.getElementById('ej-target').value : 'fb-moodbyte']
+    : getSelectedTargets();
+  if (!targets.length) {
+    if (msgEl) msgEl.textContent = 'Pilih minimal satu target dulu.';
+    return;
+  }
+  var file = isEdit
+    ? (document.getElementById('ej-file') ? document.getElementById('ej-file').value : '')
+    : (document.getElementById('f-file') ? document.getElementById('f-file').value : '');
+  var titleEl = document.getElementById(isEdit ? 'ej-title' : 'f-title');
+  var capEl = document.getElementById(isEdit ? 'ej-caption' : 'f-caption');
+  var briefEl = document.getElementById(isEdit ? 'ej-ai-brief' : 'f-ai-brief');
+  var hookEl = document.getElementById(isEdit ? 'ej-thumb-hook' : 'f-thumb-hook');
+  if (msgEl) msgEl.textContent = 'Otak AI sedang menyusun deskripsi & hashtag…';
+  api('/api/ai/generate-copy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      targets: targets,
+      target: targets[0],
+      file: file,
+      title: titleEl ? titleEl.value : '',
+      current_caption: capEl ? capEl.value : '',
+      brief: briefEl ? briefEl.value : '',
+    }),
+  }).then(function (d) {
+    if (d.error) { if (msgEl) msgEl.textContent = 'Gagal: ' + d.error; return; }
+    if (titleEl && d.title) titleEl.value = d.title;
+    if (capEl && d.full_caption) capEl.value = d.full_caption;
+    if (hookEl && d.hook_text && !hookEl.value) hookEl.value = d.hook_text;
+    if (msgEl) msgEl.textContent = '✓ Deskripsi AI siap (' + (d.language === 'id' ? 'ID' : 'EN') + (d.model ? ' · ' + d.model : '') + ')';
+    if (!isEdit) schedulePrecheckDebounced();
+  }).catch(function (e) { if (msgEl) msgEl.textContent = 'Gagal: ' + (e.message || e); });
+}
+
+function generateThumbnailAi(mode, genMode) {
+  var isEdit = mode === 'edit';
+  var msgEl = document.getElementById(isEdit ? 'ej-thumb-msg' : 'f-thumb-msg');
+  var file = isEdit
+    ? (document.getElementById('ej-file') ? document.getElementById('ej-file').value : '')
+    : (document.getElementById('f-file') ? document.getElementById('f-file').value : '');
+  var targets = isEdit
+    ? [document.getElementById('ej-target') ? document.getElementById('ej-target').value : 'yt-moodbyte']
+    : getSelectedTargets();
+  var ytTarget = targets.find(function (t) {
+    var d = destinationsCache.find(function (x) { return x.id === t; });
+    return d ? d.platform === 'youtube' : t.indexOf('yt-') === 0;
+  }) || targets[0] || 'yt-moodbyte';
+  var title = document.getElementById(isEdit ? 'ej-title' : 'f-title').value;
+  var hook = document.getElementById(isEdit ? 'ej-thumb-hook' : 'f-thumb-hook').value;
+  var sec = document.getElementById(isEdit ? 'ej-thumb-sec' : 'f-thumb-sec').value;
+  if (genMode === 'frame' && !file) {
+    if (msgEl) msgEl.textContent = 'Pilih file video NAS dulu untuk mode Frame Video.';
+    return;
+  }
+  if (msgEl) msgEl.textContent = genMode === 'ai_image' ? 'Otak AI sedang menggambar thumbnail (bisa 15–45 dtk)…' : 'Membuat thumbnail HD dari frame video…';
+  api('/api/ai/generate-thumbnail', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: file,
+      target: ytTarget,
+      title: title,
+      hook_text: hook,
+      timestamp_sec: sec,
+      mode: genMode,
+    }),
+  }).then(function (d) {
+    if (d.error) { if (msgEl) msgEl.textContent = 'Gagal: ' + d.error; return; }
+    var inpId = isEdit ? 'ej-thumb' : 'f-thumb';
+    var prevId = isEdit ? 'ej-thumb-preview' : 'f-thumb-preview';
+    var inp = document.getElementById(inpId);
+    if (inp) inp.value = d.thumbnail_path;
+    var hookEl = document.getElementById(isEdit ? 'ej-thumb-hook' : 'f-thumb-hook');
+    if (hookEl && d.hook_text && !hookEl.value) hookEl.value = d.hook_text;
+    loadThumbnails();
+    updateThumbPreview(inpId, prevId);
+    if (msgEl) msgEl.textContent = '✓ Thumbnail AI siap (' + d.mode_used + ')' + (d.note ? ' · ' + d.note : '');
+  }).catch(function (e) { if (msgEl) msgEl.textContent = 'Gagal: ' + (e.message || e); });
+}
+
+function generateTaskCopyAi() {
+  var msg = document.getElementById('t-ai-msg');
+  var target = document.getElementById('t-ai-target') ? document.getElementById('t-ai-target').value : 'fb-moodbyte';
+  var title = document.getElementById('t-title').value;
+  var desc = document.getElementById('t-desc').value;
+  if (!title && !desc) { if (msg) msg.textContent = 'Isi judul atau topik tugas dulu.'; return; }
+  if (msg) msg.textContent = 'Otak AI sedang menyusun deskripsi & hashtag…';
+  api('/api/ai/generate-copy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: target, title: title, brief: desc }),
+  }).then(function (d) {
+    if (d.error) { if (msg) msg.textContent = 'Gagal: ' + d.error; return; }
+    var out = 'Target: ' + d.target + '\nJudul disarankan: ' + (d.title || title) + '\n\n' + (d.full_caption || '');
+    document.getElementById('t-desc').value = out;
+    if (msg) msg.textContent = '✓ Deskripsi AI siap ditempel ke tugas.';
+  }).catch(function (e) { if (msg) msg.textContent = 'Gagal: ' + (e.message || e); });
+}
+
+function taskAiCopy(taskId) {
+  var t = tasksCache.find(function (x) { return x.id === taskId; });
+  if (!t) return;
+  var defaultTarget = (t.payload && t.payload.target) || (destinationsCache[0] && destinationsCache[0].id) || 'fb-moodbyte';
+  var target = prompt('Target Page/Channel untuk deskripsi AI (mis. fb-moodbyte / yt-moodbyte / yt-askhila):', defaultTarget);
+  if (!target) return;
+  api('/api/ai/generate-copy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: target.trim(), title: t.title, brief: t.description || '' }),
+  }).then(function (d) {
+    if (d.error) { alert('Gagal: ' + d.error); return; }
+    var draft = 'Judul: ' + (d.title || '') + '\n\n' + (d.full_caption || '');
+    if (confirm('Deskripsi AI siap! Mau langsung serahkan sebagai hasil tugas "' + t.title + '"?\n\n' + draft.slice(0, 400))) {
+      api('/api/office/tasks/' + encodeURIComponent(taskId) + '/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ result: draft, note: 'Dibantu Otak AI (' + d.target + ')' }),
+      }).then(function () { loadTasks(); });
+    } else {
+      prompt('Salin deskripsi AI hasil generate:', draft);
+    }
+  });
+}
+
+function loadContentBank() {
+  var box = document.getElementById('contentBankList');
+  if (!box) return;
+  var tf = document.getElementById('cb-target') ? document.getElementById('cb-target').value : '';
+  var sf = document.getElementById('cb-status') ? document.getElementById('cb-status').value : '';
+  var qs = [];
+  if (tf) qs.push('target=' + encodeURIComponent(tf));
+  if (sf) qs.push('status=' + encodeURIComponent(sf));
+  api('/api/content-bank' + (qs.length ? '?' + qs.join('&') : '')).then(function (d) {
+    contentBankCache = d.items || [];
+    if (!contentBankCache.length) {
+      box.innerHTML = '<p class="muted">Belum ada ide di Bank Konten untuk filter ini. Klik <b>🔍 Riset Konten Ramai Sekarang</b> agar Otak AI meriset tren.</p>';
+      return;
+    }
+    box.innerHTML = contentBankCache.map(function (it) {
+      return '<div class="card" style="margin:8px 0">' +
+        '<div class="row" style="justify-content:space-between">' +
+        '<div><b>' + esc(it.title) + '</b> <span class="badge">' + esc(it.target) + '</span> ' + badge(it.status) + '</div>' +
+        '<span class="muted">' + esc(it.created_by || 'ai') + ' · ' + esc(new Date(it.created_at).toLocaleDateString('id-ID')) + '</span>' +
+        '</div>' +
+        (it.hook ? '<div style="margin-top:4px"><b>Hook / Thumbnail:</b> ' + esc(it.hook) + '</div>' : '') +
+        (it.angle ? '<div style="margin-top:4px">' + esc(it.angle) + '</div>' : '') +
+        (it.why_trending ? '<div class="muted" style="margin-top:4px">🔥 ' + esc(it.why_trending) + (it.source_trend ? ' (' + esc(it.source_trend) + ')' : '') + '</div>' : '') +
+        '<div class="row" style="margin-top:8px">' +
+        (it.status === 'idea' ? '<button class="primary" data-act="cbToTask" data-id="' + esc(it.id) + '">📋 Jadikan Tugas Agen</button>' : '') +
+        (it.status !== 'produced' ? '<button class="ghost" data-act="cbMarkProduced" data-id="' + esc(it.id) + '">✓ Tandai Diproduksi</button>' : '') +
+        '<button class="danger" data-act="cbDelete" data-id="' + esc(it.id) + '">Hapus</button>' +
+        '</div></div>';
+    }).join('');
+  }).catch(function (e) { box.innerHTML = '<p class="bad">Gagal memuat Bank Konten: ' + esc(e && e.message || e) + '</p>'; });
+}
+
+function runAiResearchNow() {
+  var msg = document.getElementById('cb-msg');
+  var target = document.getElementById('cb-target') ? document.getElementById('cb-target').value : '';
+  var topic = document.getElementById('cb-topic') ? document.getElementById('cb-topic').value : '';
+  if (msg) msg.textContent = 'Otak AI sedang meriset Google Trends & analitik internal…';
+  api('/api/content-bank/research', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: target, topic: topic }),
+  }).then(function (d) {
+    if (d.error) { if (msg) msg.textContent = 'Gagal: ' + d.error; return; }
+    if (msg) msg.textContent = '✓ Selesai! ' + (d.saved ? d.saved.length : 0) + ' ide baru ditambahkan ke Bank Konten.';
+    loadContentBank();
+  }).catch(function (e) { if (msg) msg.textContent = 'Gagal: ' + (e.message || e); });
+}
+
+function addManualContentIdea() {
+  var msg = document.getElementById('cb-msg');
+  var title = document.getElementById('cb-new-title').value;
+  if (!title.trim()) { if (msg) msg.textContent = 'Isi judul ide dulu.'; return; }
+  api('/api/content-bank', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: document.getElementById('cb-new-target').value || 'fb-moodbyte',
+      title: title,
+      hook: document.getElementById('cb-new-hook').value,
+      angle: document.getElementById('cb-new-angle').value,
+    }),
+  }).then(function (d) {
+    if (d.error) { if (msg) msg.textContent = 'Gagal: ' + d.error; return; }
+    document.getElementById('cb-new-title').value = '';
+    document.getElementById('cb-new-hook').value = '';
+    document.getElementById('cb-new-angle').value = '';
+    if (msg) msg.textContent = '✓ Ide ditambahkan.';
+    loadContentBank();
+  });
+}
+
+function cbToTask(id) {
+  var activeNames = agentsCache.filter(function (a) { return !a.disabled && a.username !== 'yogi'; }).map(function (a) { return a.username; });
+  var def = activeNames[0] || 'vigay';
+  var to = prompt('Tugaskan ide ini ke agen (' + activeNames.join(' / ') + '):', def);
+  if (!to) return;
+  api('/api/content-bank/' + encodeURIComponent(id) + '/to-task', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ assigned_to: to.trim().toLowerCase() }),
+  }).then(function (d) {
+    if (d.error) { alert('Gagal: ' + d.error); return; }
+    alert('Tugas dibuat untuk @' + d.task.assigned_to + ': ' + d.task.title);
+    loadContentBank();
+    pollNotifications();
+  });
+}
+
+function cbMarkProduced(id) {
+  api('/api/content-bank/' + encodeURIComponent(id), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'produced' }),
+  }).then(function () { loadContentBank(); });
+}
+
+function cbDelete(id) {
+  if (!confirm('Hapus ide ini dari Bank Konten?')) return;
+  api('/api/content-bank/' + encodeURIComponent(id), { method: 'DELETE' }).then(function () { loadContentBank(); });
+}
+
+function loadAiScheduleSettings() {
+  api('/api/settings/ai-schedule').then(function (d) {
+    if (d.error) return;
+    var s = d.schedule || {};
+    var en = document.getElementById('ais-enabled'); if (en) en.checked = s.morning_brief_enabled !== false;
+    var rs = document.getElementById('ais-research'); if (rs) rs.checked = s.include_research !== false;
+    var tm = document.getElementById('ais-time'); if (tm) tm.value = s.morning_brief_time || '07:00';
+    var im = document.getElementById('ais-img-model'); if (im) im.value = d.image_model || '';
+    var chSel = document.getElementById('ais-channel');
+    if (chSel && Array.isArray(d.channels)) {
+      chSel.innerHTML = d.channels.map(function (c) { return '<option value="' + esc(c) + '">#' + esc(c) + '</option>'; }).join('');
+      chSel.value = s.morning_brief_channel || 'umum';
+    }
+    var lastEl = document.getElementById('ais-last');
+    if (lastEl) {
+      lastEl.textContent = s.last_morning_brief_at
+        ? ('Terakhir dikirim otomatis/manual: ' + new Date(s.last_morning_brief_at).toLocaleString('id-ID') + ' (tanggal WIB: ' + s.last_morning_brief_date + ')')
+        : 'Belum pernah dikirim hari ini. Akan berjalan otomatis mulai pukul ' + (s.morning_brief_time || '07:00') + ' WIB.';
+    }
+  }).catch(function () {});
+}
+
+function saveAiScheduleSettings() {
+  var msg = document.getElementById('ais-msg');
+  if (msg) msg.textContent = 'menyimpan…';
+  api('/api/settings/ai-schedule', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      morning_brief_enabled: document.getElementById('ais-enabled').checked,
+      include_research: document.getElementById('ais-research').checked,
+      morning_brief_time: document.getElementById('ais-time').value || '07:00',
+      morning_brief_channel: document.getElementById('ais-channel').value || 'umum',
+      image_model: document.getElementById('ais-img-model').value || '',
+    }),
+  }).then(function (d) {
+    if (d.error) { if (msg) msg.textContent = 'Gagal: ' + d.error; return; }
+    if (msg) msg.textContent = '✓ Jadwal briefing disimpan (' + d.schedule.morning_brief_time + ' WIB -> #' + d.schedule.morning_brief_channel + ')';
+    loadAiScheduleSettings();
+  }).catch(function (e) { if (msg) msg.textContent = 'Gagal: ' + (e.message || e); });
+}
+
+function runMorningBriefNow(msgElId) {
+  var msg = document.getElementById(msgElId || 'ais-msg');
+  if (msg) msg.textContent = 'Otak AI sedang riset & menyusun briefing ke #umum…';
+  api('/api/ai/morning-brief', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ post_to_channel: true, include_research: true }),
+  }).then(function (d) {
+    if (d.error) { if (msg) msg.textContent = 'Gagal: ' + d.error; return; }
+    var added = d.research && d.research.saved ? d.research.saved.length : 0;
+    if (msg) msg.textContent = '✓ Briefing diposting ke #' + (d.channel || 'umum') + ' (+' + added + ' ide Bank Konten).';
+    loadAiScheduleSettings();
+    loadContentBank();
+    pollNotifications();
+  }).catch(function (e) { if (msg) msg.textContent = 'Gagal: ' + (e.message || e); });
+}
+
 // ---- Clock & Bootstrap ----
 function tick() {
   var d = new Date();
@@ -2357,7 +2708,11 @@ tick();
 
 api('/api/auth/me').then(function (d) {
   hideBoot();
-  if (d.user) { meUser = d.user; enterApp(); }
+  if (d.user) {
+    meUser = d.user;
+    mePerms = { can_approve: !!d.can_approve, allow_self_approve: !!d.allow_self_approve };
+    enterApp();
+  }
   else { document.getElementById('loginView').classList.remove('hidden'); }
 }).catch(function (e) {
   hideBoot();

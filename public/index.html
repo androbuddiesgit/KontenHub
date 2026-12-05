@@ -83,6 +83,7 @@
           <button data-subtab="channels" class="active">📡 Channel &amp; Page</button>
           <button data-subtab="videos">🎬 Video NAS</button>
           <button data-subtab="create">➕ Buat Job</button>
+          <button data-subtab="bank">💡 Bank Konten</button>
           <button data-subtab="ai">✨ AI Caption</button>
         </div>
 
@@ -190,7 +191,14 @@
             <label>Judul</label><input id="f-title" placeholder="Judul video" oninput="schedulePrecheckDebounced()">
             <div class="row" style="justify-content:space-between;margin-top:4px">
               <label style="margin:0">Caption / Deskripsi</label>
-              <button type="button" class="ghost" onclick="insertTemplateIntoForm()">＋ Sisipkan Template CTA/Hashtag</button>
+              <div class="row">
+                <button type="button" class="ghost" onclick="generateJobCopyAi('create')">✨ Buat Judul &amp; Deskripsi AI</button>
+                <button type="button" class="ghost" onclick="insertTemplateIntoForm()">＋ Sisipkan Template CTA/Hashtag</button>
+              </div>
+            </div>
+            <div class="row" style="margin:4px 0">
+              <input id="f-ai-brief" placeholder="Arahan singkat untuk Otak AI (opsional, mis. fokus hook penasaran untuk Page FB…)" style="flex:1;margin:0">
+              <span id="f-ai-msg" class="muted"></span>
             </div>
             <div id="destRuleHint" class="muted" style="margin:4px 0"></div>
             <textarea id="f-caption" rows="4" placeholder="Caption (FB) atau deskripsi (YT)"></textarea>
@@ -208,16 +216,23 @@
                 </div>
                 <div style="flex:1"><label><input type="checkbox" id="f-short" checked style="width:auto"> Shorts (YT)</label></div>
               </div>
-              <label>Thumbnail Custom YouTube (path NAS <code>videos/...</code> / <code>thumbnails/...</code> atau upload)</label>
+              <label>Thumbnail Custom YouTube (path NAS <code>videos/...</code> / <code>thumbnails/...</code>, upload, atau buat dengan Otak AI)</label>
               <div class="row">
-                <input id="f-thumb" list="thumbList" placeholder="cth: videos/askhila/thumb.jpg atau pilih hasil upload" style="flex:1">
+                <input id="f-thumb" list="thumbList" placeholder="cth: videos/askhila/thumb.jpg atau hasil AI" style="flex:1" onchange="updateThumbPreview('f-thumb','f-thumb-preview')">
                 <datalist id="thumbList"></datalist>
                 <label class="ghost" style="cursor:pointer;margin:0">📤 Upload Gambar <input type="file" id="f-thumb-file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadThumbnailFile(this,'f-thumb','f-thumb-msg')"></label>
               </div>
+              <div class="row" style="margin-top:6px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--bg)">
+                <input id="f-thumb-hook" placeholder="Teks hook thumbnail (kosongkan = Otak AI buatkan otomatis)" style="flex:1;min-width:170px;margin:0">
+                <input id="f-thumb-sec" type="number" min="0" step="1" value="3" title="Detik frame video" style="width:74px;margin:0">
+                <button type="button" class="ghost" onclick="generateThumbnailAi('create','frame')">✨ Buat Thumbnail (Frame)</button>
+                <button type="button" class="ghost" onclick="generateThumbnailAi('create','ai_image')">🎨 Gambar AI</button>
+              </div>
               <span id="f-thumb-msg" class="muted"></span>
+              <div id="f-thumb-preview" style="margin-top:6px"></div>
             </div>
 
-            <div id="fbNote" class="note">Posting ke Facebook Page langsung tayang publik — tidak ada pengaturan privasi.</div>
+            <div id="fbNote" class="note">Posting ke Facebook Page langsung tayang publik. <b>Catatan:</b> API video Facebook Page tidak mendukung custom thumbnail — maksimalkan tombol <b>✨ Buat Judul &amp; Deskripsi AI</b> di atas agar hook &amp; hashtag Page kuat.</div>
 
             <label>Slot Kosong Berikutnya (berdasarkan cadence destinasi)</label>
             <div id="slotPickerBox" class="row" style="margin:6px 0 8px"></div>
@@ -240,6 +255,48 @@
               <button class="ghost" onclick="createJob('draft')">💾 Simpan Draft</button>
               <span id="cmsg" class="muted"></span>
             </div>
+          </div>
+        </div>
+
+        <!-- 2d. Bank Konten & Riset Otak AI -->
+        <div id="sub-content-bank" class="hidden">
+          <div class="card">
+            <div class="row" style="justify-content:space-between">
+              <div>
+                <h2 style="margin:0">💡 Bank Konten &amp; Riset Tren Otak AI</h2>
+                <p class="muted" style="margin:4px 0 0">Ide konten ramai hasil riset Google Trends + analitik internal sesuai aturan tiap Channel/Page. Agen bisa lanjut riset sendiri atau langsung jadikan Tugas.</p>
+              </div>
+              <div class="row">
+                <button class="primary" onclick="runAiResearchNow()">🔍 Riset Konten Ramai Sekarang</button>
+                <button class="ghost" onclick="runMorningBriefNow('cb-msg')">☀️ Kirim Briefing ke #umum</button>
+              </div>
+            </div>
+            <div class="row" style="margin-top:10px">
+              <select id="cb-target" onchange="loadContentBank()" style="width:185px"><option value="">Semua destinasi</option></select>
+              <select id="cb-status" onchange="loadContentBank()" style="width:155px">
+                <option value="">Semua status</option>
+                <option value="idea" selected>Ide Baru</option>
+                <option value="assigned">Sudah Ditugaskan</option>
+                <option value="produced">Sudah Diproduksi</option>
+                <option value="archived">Arsip</option>
+              </select>
+              <input id="cb-topic" placeholder="Fokus topik riset (opsional, mis. motivasi malam / koplo Persib)" style="flex:1;min-width:180px">
+              <button class="ghost" onclick="loadContentBank()">↻ Refresh</button>
+            </div>
+            <span id="cb-msg" class="muted"></span>
+            <details style="margin-top:10px">
+              <summary class="muted" style="cursor:pointer">＋ Tambah ide Bank Konten manual</summary>
+              <div class="row" style="margin-top:8px">
+                <select id="cb-new-target" style="width:185px"></select>
+                <input id="cb-new-title" placeholder="Judul ide konten" style="flex:1">
+              </div>
+              <div class="row">
+                <input id="cb-new-hook" placeholder="Hook / teks thumbnail (opsional)" style="flex:1">
+                <input id="cb-new-angle" placeholder="Konsep / catatan singkat" style="flex:1">
+                <button class="primary" onclick="addManualContentIdea()">Simpan Ide</button>
+              </div>
+            </details>
+            <div id="contentBankList" class="muted" style="margin-top:12px">memuat…</div>
           </div>
         </div>
 
@@ -294,8 +351,18 @@
               <button class="ghost" onclick="closeEditJob()">Tutup</button>
             </div>
             <input type="hidden" id="ej-id">
+            <input type="hidden" id="ej-target">
+            <input type="hidden" id="ej-file">
             <label>Judul</label><input id="ej-title">
-            <label>Caption / Deskripsi</label><textarea id="ej-caption" rows="4"></textarea>
+            <div class="row" style="justify-content:space-between;margin-top:4px">
+              <label style="margin:0">Caption / Deskripsi</label>
+              <button type="button" class="ghost" onclick="generateJobCopyAi('edit')">✨ Buat / Rapikan Deskripsi &amp; Hashtag AI</button>
+            </div>
+            <div class="row" style="margin:4px 0">
+              <input id="ej-ai-brief" placeholder="Instruksi perbaikan ke Otak AI (opsional, mis. perkuat opening hook / CTA)" style="flex:1;margin:0">
+              <span id="ej-ai-msg" class="muted"></span>
+            </div>
+            <textarea id="ej-caption" rows="4"></textarea>
             <div id="ej-yt-fields">
               <label>Tags (pisah koma)</label><input id="ej-tags">
               <div class="row">
@@ -305,8 +372,19 @@
                 </div>
                 <div style="flex:1"><label><input type="checkbox" id="ej-short" style="width:auto"> Shorts (YT)</label></div>
               </div>
-              <label>Thumbnail Custom (YT — path NAS atau upload)</label>
-              <input id="ej-thumb" list="thumbList" placeholder="videos/... atau thumbnails/...">
+              <label>Thumbnail Custom (YT — path NAS, upload, atau buat dengan Otak AI)</label>
+              <div class="row">
+                <input id="ej-thumb" list="thumbList" placeholder="videos/... atau thumbnails/..." style="flex:1" onchange="updateThumbPreview('ej-thumb','ej-thumb-preview')">
+                <label class="ghost" style="cursor:pointer;margin:0">📤 Upload <input type="file" id="ej-thumb-file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadThumbnailFile(this,'ej-thumb','ej-thumb-msg')"></label>
+              </div>
+              <div class="row" style="margin-top:6px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--bg)">
+                <input id="ej-thumb-hook" placeholder="Teks hook thumbnail (kosongkan = otomatis dari Otak AI)" style="flex:1;min-width:160px;margin:0">
+                <input id="ej-thumb-sec" type="number" min="0" step="1" value="3" title="Detik frame video" style="width:74px;margin:0">
+                <button type="button" class="ghost" onclick="generateThumbnailAi('edit','frame')">✨ Frame Video</button>
+                <button type="button" class="ghost" onclick="generateThumbnailAi('edit','ai_image')">🎨 Gambar AI</button>
+              </div>
+              <span id="ej-thumb-msg" class="muted"></span>
+              <div id="ej-thumb-preview" style="margin-top:6px"></div>
             </div>
             <label>Jadwal posting</label><input id="ej-sched" type="datetime-local">
             <div class="row" style="margin-bottom:8px">
@@ -464,6 +542,10 @@
                   <div style="flex:1"><label>Password Login</label><input id="na-pass" type="password" placeholder="minimal 4 karakter"></div>
                 </div>
                 <label>Keterangan Tugas Agen</label><input id="na-desc" placeholder="cth: Membaca analitik & QC video sebelum tayang">
+                <div class="row" style="margin:6px 0">
+                  <label style="margin:0"><input type="checkbox" id="na-can-approve" style="width:auto"> ✅ Boleh Review &amp; Approve Konten (sebelum publish)</label>
+                  <label style="margin:0"><input type="checkbox" id="na-self-approve" style="width:auto"> ⚡ Boleh Self-Approve (Full Approval termasuk konten sendiri)</label>
+                </div>
                 <label style="display:block;margin:6px 0"><input type="checkbox" id="na-gen-tok" checked style="width:auto"> Langsung buatkan Bearer Token API</label>
                 <div class="row">
                   <button class="primary" onclick="submitNewAgent()">Simpan Agen Baru</button>
@@ -503,7 +585,15 @@
               <option value="general">Umum</option>
             </select>
             <label>Judul tugas</label><input id="t-title" placeholder="cth: Evaluasi River Crossing untuk Shorts">
-            <label>Deskripsi</label><textarea id="t-desc" rows="3" placeholder="Detail tugas, output yang diharapkan…"></textarea>
+            <div class="row" style="justify-content:space-between;margin-top:4px">
+              <label style="margin:0">Deskripsi</label>
+              <div class="row">
+                <select id="t-ai-target" style="width:170px;margin:0"></select>
+                <button type="button" class="ghost" onclick="generateTaskCopyAi()">✨ Buat Deskripsi/Caption AI</button>
+              </div>
+            </div>
+            <span id="t-ai-msg" class="muted"></span>
+            <textarea id="t-desc" rows="4" placeholder="Detail tugas, atau klik ✨ Buat Deskripsi/Caption AI untuk menyusun deskripsi/hashtag Page/Channel sebelum post…"></textarea>
             <div class="row">
               <div style="flex:1">
                 <label>Prioritas</label>
@@ -587,6 +677,25 @@
             <button class="primary" onclick="saveAiModelSettings()">Simpan (owner)</button>
             <button class="ghost" onclick="loadAiModelSettings(true)">↻ Muat Katalog Model OmniRoute</button>
             <span id="aiModelMsg" class="muted"></span>
+          </div>
+        </div>
+        <div class="card">
+          <h2>☀️ Jadwal Briefing Pagi Otomatis &amp; Riset Otak AI</h2>
+          <p class="muted">Atur jam WIB otomatis Otak AI melakukan riset tren &amp; memposting ringkasan informasi harian ke chat (default <code>#umum</code>) agar agen bisa riset lanjutan &amp; memutuskan eksekusi sendiri.</p>
+          <div class="row">
+            <label style="margin:0"><input type="checkbox" id="ais-enabled" checked style="width:auto"> Aktifkan Briefing Otomatis Harian</label>
+            <label style="margin:0"><input type="checkbox" id="ais-research" checked style="width:auto"> Sertakan Riset Konten Ramai &amp; Simpan ke Bank Konten</label>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <div style="flex:1"><label>Jam Briefing Harian (WIB)</label><input id="ais-time" type="time" value="07:00"></div>
+            <div style="flex:1"><label>Channel Tujuan Chat</label><select id="ais-channel"><option value="umum">#umum</option></select></div>
+            <div style="flex:1"><label>Model AI Image Thumbnail (OmniRoute)</label><input id="ais-img-model" placeholder="aihorde/Flux.1-Schnell fp8 (Compact)"></div>
+          </div>
+          <p class="muted" id="ais-last" style="margin:4px 0 8px">Status: memuat…</p>
+          <div class="row">
+            <button class="primary" onclick="saveAiScheduleSettings()">💾 Simpan Jadwal Briefing (owner)</button>
+            <button class="ghost" onclick="runMorningBriefNow('ais-msg')">☀️ Jalankan Briefing &amp; Riset Sekarang</button>
+            <span id="ais-msg" class="muted"></span>
           </div>
         </div>
         <div class="card">
