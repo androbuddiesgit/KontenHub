@@ -1,0 +1,20 @@
+# Secrets & runtime credentials (NEVER commit!)
+.env
+.env.*
+!.env.example
+users.json
+sessions.json
+
+# Internal audit & local deployment notes
+AUDIT-*.md
+upgrade-kontenhub.md
+
+# Runtime / temporary / OS files
+*.log
+*.bak
+*.bak-*
+*.tmp
+*.deploytmp
+.DS_Store
+Thumbs.db
+node_modules/

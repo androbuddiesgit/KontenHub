@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>KontenHub</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="logged-out">
+<div class="layout">
+  <aside class="sidebar">
+    <div class="logo">KontenHub<small>FB + YT Manager</small></div>
+    <nav class="nav">
+      <button data-view="dashboard" class="active"><span class="ico">🏠</span><span class="lbl">Dashboard</span></button>
+      <button data-view="content"><span class="ico">🎬</span><span class="lbl">Konten</span></button>
+      <button data-view="schedule"><span class="ico">📋</span><span class="lbl">Jadwal</span><span id="badge-schedule" class="nav-badge hidden">0</span></button>
+      <button data-view="office"><span class="ico">💬</span><span class="lbl">Kantor</span><span id="badge-office" class="nav-badge hidden">0</span></button>
+      <button data-view="analytics"><span class="ico">📊</span><span class="lbl">Analitik</span></button>
+      <button data-view="status"><span class="ico">⚙️</span><span class="lbl">Pengaturan</span></button>
+    </nav>
+    <div class="side-foot">Login sebagai <b id="who">—</b><br><br><button class="ghost" onclick="logout()">Logout</button></div>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <h1 id="title">Dashboard</h1>
+      <div class="topbar-right">
+        <span class="muted" id="clock"></span>
+        <span class="topbar-user"><b id="whoMobile">—</b> <button class="ghost" onclick="logout()">Logout</button></span>
+      </div>
+    </div>
+
+    <div id="bootLoading" class="card" style="max-width:420px;margin:40px auto;text-align:center">
+      <b>Memuat KontenHub…</b>
+      <p class="muted" id="bootMsg" style="margin:6px 0 0">Menghubungkan ke server…</p>
+    </div>
+
+    <div id="loginView" class="card hidden" style="max-width:420px;margin:40px auto">
+      <h2>Login KontenHub</h2>
+      <p class="muted">Dashboard ini hanya untuk posting ke Pages + YouTube — profil utama tetap dipegang Jkowi.</p>
+      <form id="loginForm" onsubmit="event.preventDefault();login();">
+        <label for="lu">Username</label><input id="lu" autocomplete="username" placeholder="username">
+        <label for="lp">Password</label><input id="lp" type="password" autocomplete="current-password" placeholder="password">
+        <button class="primary" type="submit">Login</button> <span id="lmsg" class="muted"></span>
+      </form>
+    </div>
+
+    <div id="appView" class="hidden">
+
+      <!-- 1. DASHBOARD -->
+      <section id="view-dashboard">
+        <div id="failAlert"></div>
+        <div id="approvalAlert"></div>
+        <div class="stats" id="statCards"></div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px">
+            <h2 style="margin:0">Tim Online &amp; Aksi Cepat</h2>
+            <div class="row">
+              <button class="primary" onclick="showView('content','create')">＋ Buat Job</button>
+              <button class="ghost" onclick="showView('office','discussions')">💬 Ruang Diskusi</button>
+              <button class="ghost" onclick="runAiDailyBrief(false)">🧠 Analisis Tim AI</button>
+            </div>
+          </div>
+          <div id="dashPresence" class="presence-bar muted">memuat…</div>
+        </div>
+        <div id="aiBriefCard" class="card hidden">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px">
+            <h2 style="margin:0">🧠 Analisis &amp; Rekomendasi Otak AI</h2>
+            <div class="row">
+              <button class="ghost" onclick="runAiDailyBrief(true)">📢 Kirim ke #umum</button>
+              <button class="ghost" onclick="document.getElementById('aiBriefCard').classList.add('hidden')">Tutup</button>
+            </div>
+          </div>
+          <div id="aiBriefOut" style="white-space:pre-wrap;font-size:14px;line-height:1.5"></div>
+        </div>
+        <div class="card"><h2>Job Terbaru</h2><div id="recentJobs" class="muted">memuat…</div></div>
+        <div class="note">FB: <b>MoodByte Page</b> · YT: <b>Askhila Media + MoodByte</b>. Profil utama <b>tidak</b> diposting dari aplikasi ini.</div>
+      </section>
+
+      <!-- 2. KONTEN (Channel & Page · Video NAS · Buat Job · AI Caption) -->
+      <section id="view-content" class="hidden">
+        <div class="subtabs" data-group="content">
+          <button data-subtab="channels" class="active">📡 Channel &amp; Page</button>
+          <button data-subtab="videos">🎬 Video NAS</button>
+          <button data-subtab="create">➕ Buat Job</button>
+          <button data-subtab="ai">✨ AI Caption</button>
+        </div>
+
+        <!-- 2a. Hub Channel & Page + Rekap Detail -->
+        <div id="sub-content-channels">
+          <div id="destGridView">
+            <div class="card">
+              <div class="row" style="justify-content:space-between">
+                <div>
+                  <h2 style="margin:0">Channel YouTube &amp; Facebook Page</h2>
+                  <p class="muted" style="margin:4px 0 0">Klik kartu mana saja untuk membuka rekap detail (views, video terpublish, antrean, slot kosong, &amp; pengaturan CTA/rule).</p>
+                </div>
+                <div class="row">
+                  <button class="ghost" onclick="loadDestinations()">↻ Refresh</button>
+                  <button id="btnShowAddDest" class="primary hidden" onclick="toggleAddDestForm()">＋ Tambah Page / Channel</button>
+                </div>
+              </div>
+
+              <div id="addDestCard" class="hidden" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+                <h3 style="margin-top:0">Tambah Page FB / Channel YT Baru</h3>
+                <div class="row">
+                  <div style="flex:1">
+                    <label>Platform</label>
+                    <select id="nd-platform" onchange="onNewDestPlatformChange()">
+                      <option value="facebook">Facebook Page</option>
+                      <option value="youtube">YouTube Channel</option>
+                    </select>
+                  </div>
+                  <div style="flex:1">
+                    <label>Slug ID (otomatis diawali fb- / yt-)</label>
+                    <input id="nd-slug" placeholder="cth: kisah-nusantara">
+                  </div>
+                </div>
+                <div class="row">
+                  <div style="flex:1"><label>Nama Tampilan</label><input id="nd-name" placeholder="cth: Facebook — Kisah Nusantara"></div>
+                  <div style="flex:1"><label>Agen PIC</label><select id="nd-owner"></select></div>
+                </div>
+                <label>Keterangan / Deskripsi Channel</label><input id="nd-desc" placeholder="Topik konten, audiens, catatan singkat…">
+                <div id="nd-fb-fields">
+                  <div class="row">
+                    <div style="flex:1"><label>Facebook Page ID (angka)</label><input id="nd-page-id" placeholder="cth: 123456789012345"></div>
+                    <div style="flex:1"><label>Page Access Token (disimpan aman di .env)</label><input id="nd-token" type="password" placeholder="EAA..."></div>
+                  </div>
+                </div>
+                <div id="nd-yt-note" class="note hidden">Setelah channel YouTube dibuat, klik tombol <b>🔑 Hubungkan OAuth YT</b> di halaman detail channel untuk menghubungkan refresh token Google.</div>
+                <div class="row">
+                  <div style="flex:1"><label>Bahasa</label><select id="nd-lang"><option value="id">Bahasa Indonesia (id)</option><option value="en">English (en)</option></select></div>
+                  <div style="flex:1"><label>Jam Tayang WIB (pisah koma)</label><input id="nd-slots" value="19:00" placeholder="07:00, 19:00"></div>
+                  <div style="flex:1"><label style="display:block;margin-top:18px"><input type="checkbox" id="nd-short" style="width:auto"> Default Shorts</label></div>
+                </div>
+                <label>CTA</label><input id="nd-cta" placeholder="Follow / Subscribe…">
+                <label>Hashtags</label><input id="nd-tags" placeholder="#KisahNusantara #Sejarah …">
+                <div class="row" style="margin-top:6px">
+                  <button class="primary" onclick="submitNewDestination()">Simpan &amp; Tambah</button>
+                  <button class="ghost" onclick="toggleAddDestForm(false)">Batal</button>
+                  <span id="nd-msg" class="muted"></span>
+                </div>
+              </div>
+
+              <div id="destCardsGrid" class="entity-grid" style="margin-top:12px">memuat…</div>
+            </div>
+          </div>
+
+          <div id="destDetailView" class="hidden"></div>
+        </div>
+
+        <div id="sub-content-videos" class="hidden">
+          <div class="card">
+            <h2>Video di NAS</h2>
+            <div class="row">
+              <input id="vsearch" placeholder="Cari nama video…" oninput="renderVideos()" style="flex:1;min-width:160px">
+              <select id="vfolder" onchange="renderVideos()" style="width:170px"><option value="">Semua folder</option></select>
+              <select id="vstatus" onchange="renderVideos()" style="width:160px">
+                <option value="">Semua status</option>
+                <option value="ready">Siap Tayang</option>
+                <option value="revision">Butuh Revisi</option>
+                <option value="archive">Arsip / Skip</option>
+                <option value="raw">Belum ditandai</option>
+              </select>
+              <button class="ghost" onclick="loadVideos()">↻ Refresh</button>
+            </div>
+            <div id="listPreview" class="hidden" style="margin-top:12px">
+              <video id="listPreviewVideo" controls preload="metadata" playsinline style="width:100%;max-height:360px;background:#000;border-radius:12px"></video>
+              <p class="muted" id="listPreviewMeta" style="margin:6px 0 0"></p>
+              <button class="ghost" onclick="closeListPreview()">Tutup preview</button>
+            </div>
+            <div id="videoList" class="muted" style="margin-top:8px">memuat…</div>
+          </div>
+        </div>
+
+        <div id="sub-content-create" class="hidden">
+          <div class="card">
+            <h2>Buat Job Baru</h2>
+            <label>Video (dari NAS)</label>
+            <input id="f-file" list="videoList2" placeholder="videos/moodbyte-platformer/2026-12-04-x.mp4" onchange="showFormPreview(this.value)">
+            <datalist id="videoList2"></datalist>
+            <div id="previewCard" class="hidden" style="margin-top:10px">
+              <video id="previewVideo" controls preload="metadata" playsinline style="width:100%;max-height:360px;background:#000;border-radius:12px"></video>
+              <p class="muted" id="previewMeta" style="margin:6px 0 0"></p>
+            </div>
+
+            <label style="display:block;margin-top:8px">Target (bisa pilih lebih dari satu)</label>
+            <div id="f-targets-box" class="row" style="margin:6px 0"></div>
+
+            <label>Judul</label><input id="f-title" placeholder="Judul video" oninput="schedulePrecheckDebounced()">
+            <div class="row" style="justify-content:space-between;margin-top:4px">
+              <label style="margin:0">Caption / Deskripsi</label>
+              <button type="button" class="ghost" onclick="insertTemplateIntoForm()">＋ Sisipkan Template CTA/Hashtag</button>
+            </div>
+            <div id="destRuleHint" class="muted" style="margin:4px 0"></div>
+            <textarea id="f-caption" rows="4" placeholder="Caption (FB) atau deskripsi (YT)"></textarea>
+
+            <div id="ytFields" class="hidden">
+              <label>Tags (pisah koma, untuk YT)</label><input id="f-tags" placeholder="motivasi, short, moodbyte">
+              <div class="row">
+                <div style="flex:1">
+                  <label>Privasi (YT)</label>
+                  <select id="f-privacy">
+                    <option value="public" selected>Public (default)</option>
+                    <option value="unlisted">Unlisted</option>
+                    <option value="private">Private</option>
+                  </select>
+                </div>
+                <div style="flex:1"><label><input type="checkbox" id="f-short" checked style="width:auto"> Shorts (YT)</label></div>
+              </div>
+              <label>Thumbnail Custom YouTube (path NAS <code>videos/...</code> / <code>thumbnails/...</code> atau upload)</label>
+              <div class="row">
+                <input id="f-thumb" list="thumbList" placeholder="cth: videos/askhila/thumb.jpg atau pilih hasil upload" style="flex:1">
+                <datalist id="thumbList"></datalist>
+                <label class="ghost" style="cursor:pointer;margin:0">📤 Upload Gambar <input type="file" id="f-thumb-file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadThumbnailFile(this,'f-thumb','f-thumb-msg')"></label>
+              </div>
+              <span id="f-thumb-msg" class="muted"></span>
+            </div>
+
+            <div id="fbNote" class="note">Posting ke Facebook Page langsung tayang publik — tidak ada pengaturan privasi.</div>
+
+            <label>Slot Kosong Berikutnya (berdasarkan cadence destinasi)</label>
+            <div id="slotPickerBox" class="row" style="margin:6px 0 8px"></div>
+
+            <label>Jadwal posting (opsional)</label>
+            <input id="f-sched" type="datetime-local" onchange="schedulePrecheckDebounced()">
+            <div class="row" style="margin-bottom:8px">
+              <button type="button" class="ghost" onclick="setSchedPreset('f-sched','today19')">Hari ini 19:00</button>
+              <button type="button" class="ghost" onclick="setSchedPreset('f-sched','tom12')">Besok 12:00</button>
+              <button type="button" class="ghost" onclick="setSchedPreset('f-sched','tom19')">Besok 19:00</button>
+              <button type="button" class="ghost" onclick="setSchedPreset('f-sched','plus2h')">+2 Jam</button>
+              <button type="button" class="ghost" onclick="setSchedPreset('f-sched','clear')">Kosongkan</button>
+            </div>
+            <div id="slotWarnBox"></div>
+
+            <label style="display:block;margin:8px 0"><input type="checkbox" id="f-dry" style="width:auto"> Dry run (tes tanpa posting)</label>
+            <div class="row" style="margin-top:8px">
+              <button class="primary" onclick="createJob('queued')">＋ Masuk Antrean</button>
+              <button class="ghost" onclick="createJob('pending_approval')">📝 Ajukan Review Owner</button>
+              <button class="ghost" onclick="createJob('draft')">💾 Simpan Draft</button>
+              <span id="cmsg" class="muted"></span>
+            </div>
+          </div>
+        </div>
+
+        <div id="sub-content-ai" class="hidden">
+          <div class="card">
+            <h2>AI Caption (OmniRoute)</h2>
+            <div id="aiUsage" class="muted" style="margin-bottom:8px">memuat pemakaian AI…</div>
+            <label>Judul / topik video</label><input id="a-title" placeholder="cth: The River Crossing">
+            <label>Target</label>
+            <select id="a-target" onchange="onAiTargetChange()">
+              <option value="fb-moodbyte">Facebook — MoodByte Page</option>
+              <option value="yt-moodbyte">YouTube — MoodByte</option>
+              <option value="yt-askhila">YouTube — Askhila Media</option>
+            </select>
+            <label>Bahasa caption</label>
+            <select id="a-lang">
+              <option value="auto">Otomatis (MoodByte = English, Askhila = Indonesia)</option>
+              <option value="en">English</option>
+              <option value="id">Bahasa Indonesia</option>
+            </select>
+            <button class="primary" onclick="draftCaption()">✨ Buat Caption</button>
+            <label style="margin-top:10px;display:block">Hasil</label>
+            <textarea id="a-out" rows="7" placeholder="Caption hasil AI muncul di sini…"></textarea>
+            <div class="row">
+              <button class="ghost" onclick="appendTemplateToAi()">＋ Sisipkan Template</button>
+              <button class="ghost" onclick="copyCaption()">📋 Salin</button>
+              <button class="ghost" onclick="useCaption()">➜ Pakai ke Buat Job</button>
+            </div>
+            <span id="amsg" class="muted"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. JADWAL (Antrean · Kalender) -->
+      <section id="view-schedule" class="hidden">
+        <div class="subtabs" data-group="schedule">
+          <button data-subtab="queue" class="active">📋 Antrean <span id="tab-badge-queue" class="tab-badge hidden">0</span></button>
+          <button data-subtab="calendar">📅 Kalender</button>
+        </div>
+
+        <div id="sub-schedule-queue">
+          <div id="aiReviewCard" class="card hidden">
+            <div class="row" style="justify-content:space-between;margin-bottom:6px">
+              <h2 style="margin:0">🤖 Hasil Cek Otak AI</h2>
+              <button class="ghost" onclick="document.getElementById('aiReviewCard').classList.add('hidden')">Tutup</button>
+            </div>
+            <div id="aiReviewOut" style="white-space:pre-wrap;font-size:14px;line-height:1.5"></div>
+          </div>
+          <div id="editJobCard" class="card hidden">
+            <div class="row" style="justify-content:space-between">
+              <h2 style="margin:0">✏️ Edit Job <span id="ej-id-lbl" class="muted"></span></h2>
+              <button class="ghost" onclick="closeEditJob()">Tutup</button>
+            </div>
+            <input type="hidden" id="ej-id">
+            <label>Judul</label><input id="ej-title">
+            <label>Caption / Deskripsi</label><textarea id="ej-caption" rows="4"></textarea>
+            <div id="ej-yt-fields">
+              <label>Tags (pisah koma)</label><input id="ej-tags">
+              <div class="row">
+                <div style="flex:1">
+                  <label>Privasi (YT)</label>
+                  <select id="ej-privacy"><option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select>
+                </div>
+                <div style="flex:1"><label><input type="checkbox" id="ej-short" style="width:auto"> Shorts (YT)</label></div>
+              </div>
+              <label>Thumbnail Custom (YT — path NAS atau upload)</label>
+              <input id="ej-thumb" list="thumbList" placeholder="videos/... atau thumbnails/...">
+            </div>
+            <label>Jadwal posting</label><input id="ej-sched" type="datetime-local">
+            <div class="row" style="margin-bottom:8px">
+              <button type="button" class="ghost" onclick="setSchedPreset('ej-sched','today19')">Hari ini 19:00</button>
+              <button type="button" class="ghost" onclick="setSchedPreset('ej-sched','tom12')">Besok 12:00</button>
+              <button type="button" class="ghost" onclick="setSchedPreset('ej-sched','tom19')">Besok 19:00</button>
+              <button type="button" class="ghost" onclick="setSchedPreset('ej-sched','clear')">Kosongkan</button>
+            </div>
+            <label style="display:block;margin:6px 0"><input type="checkbox" id="ej-dry" style="width:auto"> Dry run</label>
+            <div class="row">
+              <button class="primary" onclick="saveEditJob()">Simpan Perubahan</button>
+              <button class="ghost" onclick="closeEditJob()">Batal</button>
+              <span id="ej-msg" class="muted"></span>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Antrean Posting</h2>
+            <div class="row" style="margin-bottom:8px">
+              <input id="q-search" placeholder="Cari judul / file / ID…" oninput="renderJobs()" style="flex:1;min-width:150px">
+              <select id="q-target" onchange="renderJobs()" style="width:155px">
+                <option value="">Semua target</option>
+                <option value="fb-moodbyte">FB MoodByte</option>
+                <option value="yt-moodbyte">YT MoodByte</option>
+                <option value="yt-askhila">YT Askhila</option>
+              </select>
+              <select id="q-status" onchange="renderJobs()" style="width:165px">
+                <option value="">Semua status</option>
+                <option value="pending_approval">Menunggu Approval</option>
+                <option value="draft">Draft</option>
+                <option value="queued">Queued</option>
+                <option value="posting">Posting</option>
+                <option value="posted">Posted</option>
+                <option value="failed">Failed</option>
+                <option value="dry_run_ok">Dry Run OK</option>
+              </select>
+              <button class="ghost" onclick="loadJobs()">↻ Refresh</button>
+              <span class="muted" id="jobCount"></span>
+            </div>
+            <div id="jobList" class="muted">memuat…</div>
+          </div>
+        </div>
+
+        <div id="sub-schedule-calendar" class="hidden">
+          <div class="card">
+            <h2>Kalender Konten</h2>
+            <div class="row">
+              <button class="ghost" onclick="calShift(-1)">◀ Bulan lalu</button>
+              <b id="calMonth" style="flex:1;text-align:center"></b>
+              <button class="ghost" onclick="calShift(1)">Bulan depan ▶</button>
+            </div>
+            <div id="calGrid" style="margin-top:10px"></div>
+          </div>
+          <div class="card"><h2>7 Hari ke Depan</h2><div id="calUpcoming" class="muted">memuat…</div></div>
+        </div>
+      </section>
+
+      <!-- 4. KANTOR (Chat Tim · Tim & Agen · Tugas · Pesan DM) -->
+      <section id="view-office" class="hidden">
+        <div class="subtabs" data-group="office">
+          <button data-subtab="discussions" class="active">💬 Chat Tim <span id="tab-badge-disc" class="tab-badge hidden">0</span></button>
+          <button data-subtab="agents">👥 Tim &amp; Agen</button>
+          <button data-subtab="tasks">✅ Tugas <span id="tab-badge-tasks" class="tab-badge hidden">0</span></button>
+          <button data-subtab="messages">✉️ DM <span id="tab-badge-dm" class="tab-badge hidden">0</span></button>
+        </div>
+
+        <!-- 4a. Chat Tim Modern -->
+        <div id="sub-office-discussions">
+          <div class="chat-shell">
+            <aside class="chat-side">
+              <div class="chat-side-title">
+                <span>Channels</span>
+                <button id="btnAddChannel" class="chat-act-btn hidden" title="Tambah channel" onclick="promptAddChannel()">＋</button>
+              </div>
+              <div id="channelBar" class="chat-ch-list"></div>
+              <div class="chat-side-presence" style="margin-top:auto">
+                <div class="chat-side-title" style="margin-bottom:6px"><span>Tim Online</span></div>
+                <div id="officePresence" class="presence-bar" style="flex-direction:column;align-items:stretch;gap:6px"></div>
+              </div>
+            </aside>
+            <div class="chat-main">
+              <div class="chat-header">
+                <div class="row">
+                  <b style="font-size:16px">#<span id="d-ch-lbl">umum</span></b>
+                  <span id="dmsg" class="muted"></span>
+                </div>
+                <div class="row">
+                  <button class="ghost" onclick="loadDiscussions(currentChannel, true)">↻ Refresh</button>
+                </div>
+              </div>
+              <div id="discussionFeed" class="chat-messages">
+                <p class="muted">memuat obrolan…</p>
+              </div>
+              <div class="chat-composer">
+                <div id="chatReplyBar" class="chat-reply-bar hidden">
+                  <span id="chatReplyLabel"></span>
+                  <button type="button" class="chat-act-btn" onclick="cancelChatReply()">✕</button>
+                </div>
+                <div id="chatAttachBar" class="row hidden">
+                  <select id="d-ref-type" onchange="onRefTypeChange()" style="width:165px;margin:0">
+                    <option value="">Tanpa lampiran</option>
+                    <option value="video">🎬 Video NAS</option>
+                    <option value="job">📋 Job Antrean</option>
+                    <option value="task">✅ Tugas</option>
+                  </select>
+                  <select id="d-ref-id" class="hidden" style="flex:1;margin:0"></select>
+                </div>
+                <div id="chatMentionBar" class="chat-mention-row"></div>
+                <div class="chat-input-row">
+                  <button type="button" class="ghost" title="Lampirkan Video/Job/Tugas" onclick="toggleChatAttach()">📎</button>
+                  <textarea id="d-text" rows="1" placeholder="Tulis pesan… (Enter kirim, Shift+Enter baris baru)" onkeydown="onChatKeydown(event)"></textarea>
+                  <button class="primary" onclick="postDiscussion()">Kirim ➤</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <details class="card" style="padding:12px 16px">
+            <summary style="cursor:pointer;font-weight:700;font-size:14px">📊 Ringkasan Kantor &amp; Log Aktivitas Terbaru</summary>
+            <div id="officeOverview" class="muted" style="margin-top:10px">memuat…</div>
+          </details>
+        </div>
+
+        <!-- 4b. Hub Tim & Agen + Rekap Detail Agen -->
+        <div id="sub-office-agents" class="hidden">
+          <div id="agentGridView">
+            <div class="card">
+              <div class="row" style="justify-content:space-between">
+                <div>
+                  <h2 style="margin:0">Tim &amp; Agen KontenHub</h2>
+                  <p class="muted" style="margin:4px 0 0">Klik kartu agen untuk melihat rekap detail kinerja, destinasi yang dipegang, kuota AI, token API, dan aktivitas terakhir.</p>
+                </div>
+                <div class="row">
+                  <button class="ghost" onclick="loadAgents()">↻ Refresh</button>
+                  <button id="btnShowAddAgent" class="primary hidden" onclick="toggleAddAgentForm()">＋ Tambah Agen Baru</button>
+                </div>
+              </div>
+
+              <div id="addAgentCard" class="hidden" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+                <h3 style="margin-top:0">Tambah Agen Baru</h3>
+                <div class="row">
+                  <div style="flex:1"><label>Username (huruf kecil, tanpa spasi)</label><input id="na-user" placeholder="cth: analis / nusantara"></div>
+                  <div style="flex:1"><label>Nama Tampilan</label><input id="na-name" placeholder="cth: Analis Konten"></div>
+                </div>
+                <div class="row">
+                  <div style="flex:1">
+                    <label>Peran (Role)</label>
+                    <select id="na-role">
+                      <option value="analyst">Analis / QC</option>
+                      <option value="poster_fb">Agen Facebook Page</option>
+                      <option value="poster_yt">Agen YouTube</option>
+                      <option value="editor">Editor / Caption</option>
+                      <option value="agent">Agen Umum</option>
+                    </select>
+                  </div>
+                  <div style="flex:1"><label>Password Login</label><input id="na-pass" type="password" placeholder="minimal 4 karakter"></div>
+                </div>
+                <label>Keterangan Tugas Agen</label><input id="na-desc" placeholder="cth: Membaca analitik & QC video sebelum tayang">
+                <label style="display:block;margin:6px 0"><input type="checkbox" id="na-gen-tok" checked style="width:auto"> Langsung buatkan Bearer Token API</label>
+                <div class="row">
+                  <button class="primary" onclick="submitNewAgent()">Simpan Agen Baru</button>
+                  <button class="ghost" onclick="toggleAddAgentForm(false)">Batal</button>
+                  <span id="na-msg" class="muted"></span>
+                </div>
+              </div>
+              <div id="newAgentTokenBox" style="margin-top:10px"></div>
+
+              <div id="agentCardsGrid" class="entity-grid" style="margin-top:12px">memuat…</div>
+            </div>
+          </div>
+
+          <div id="agentDetailView" class="hidden"></div>
+        </div>
+
+        <!-- 4b. Tugas -->
+        <div id="sub-office-tasks" class="hidden">
+          <div class="card">
+            <h2>Buat Tugas</h2>
+            <label>Ditugaskan ke</label>
+            <div class="row">
+              <select id="t-to" style="flex:1">
+                <option value="vigay">vigay (Vigay)</option>
+                <option value="jkowi">jkowi (Jkowi)</option>
+                <option value="yogi">yogi (Owner)</option>
+              </select>
+              <button class="ghost" onclick="suggestAssignee()">Saran (beban paling ringan)</button>
+            </div>
+            <span id="tsug" class="muted"></span>
+            <label>Tipe</label>
+            <select id="t-type">
+              <option value="content_review">Review konten</option>
+              <option value="caption">Buat caption</option>
+              <option value="job_create">Buat job posting</option>
+              <option value="research">Riset</option>
+              <option value="general">Umum</option>
+            </select>
+            <label>Judul tugas</label><input id="t-title" placeholder="cth: Evaluasi River Crossing untuk Shorts">
+            <label>Deskripsi</label><textarea id="t-desc" rows="3" placeholder="Detail tugas, output yang diharapkan…"></textarea>
+            <div class="row">
+              <div style="flex:1">
+                <label>Prioritas</label>
+                <select id="t-prio"><option value="normal">Normal</option><option value="high">Tinggi</option><option value="low">Rendah</option></select>
+              </div>
+              <div style="flex:1"><label>Deadline (opsional)</label><input id="t-deadline" type="datetime-local"></div>
+            </div>
+            <button class="primary" onclick="createTask()">Buat Tugas</button> <span id="tmsg" class="muted"></span>
+          </div>
+          <div class="card">
+            <h2>Daftar Tugas</h2>
+            <div class="row">
+              <select id="t-filter" style="flex:1" onchange="loadTasks()">
+                <option value="">Semua status</option>
+                <option value="open">Open</option>
+                <option value="claimed">Claimed</option>
+                <option value="in_progress">In Progress</option>
+                <option value="submitted">Submitted</option>
+                <option value="completed">Completed</option>
+                <option value="blocked">Blocked</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+              <button class="ghost" onclick="loadTasks()">↻ Refresh</button>
+            </div>
+            <div id="taskList" class="muted" style="margin-top:10px">memuat…</div>
+          </div>
+        </div>
+
+        <!-- 4c. Pesan DM -->
+        <div id="sub-office-messages" class="hidden">
+          <div class="card">
+            <h2>Kirim Pesan Langsung (DM)</h2>
+            <div class="row">
+              <div style="flex:1">
+                <label>Ke</label>
+                <select id="o-to"><option value="jkowi">jkowi (Jkowi)</option><option value="vigay">vigay (Vigay)</option><option value="yogi">yogi (Owner)</option></select>
+              </div>
+              <div style="flex:1">
+                <label>Tipe</label>
+                <select id="o-type"><option value="dm">Pesan langsung</option><option value="task">Permintaan tugas</option><option value="announcement">Pengumuman</option><option value="approval">Minta persetujuan</option></select>
+              </div>
+            </div>
+            <label>Subject</label><input id="o-subject" placeholder="cth: Evaluasi video untuk Shorts">
+            <label>Isi</label><textarea id="o-body" rows="3" placeholder="Tulis pesan / detail tugas…"></textarea>
+            <button class="primary" onclick="sendOfficeMsg()">Kirim</button> <span id="omsg" class="muted"></span>
+          </div>
+          <div class="card"><h2>Inbox Saya</h2><div id="officeInbox" class="muted">memuat…</div></div>
+          <div class="card"><h2>Terkirim</h2><div id="officeSent" class="muted">memuat…</div></div>
+        </div>
+      </section>
+
+      <!-- 5. ANALITIK -->
+      <section id="view-analytics" class="hidden">
+        <div class="card">
+          <h2>Analitik Performa &amp; Komentar</h2>
+          <p class="muted">Views / likes / komentar per video terposting (FB &amp; YT). Data di-cache 1 jam — tekan Refresh untuk update terbaru.</p>
+          <div class="row">
+            <button class="primary" onclick="loadAnalytics(true)">↻ Refresh Statistik</button>
+            <span class="muted" id="analyticsMeta"></span>
+          </div>
+          <div id="analyticsSummary" style="margin:12px 0"></div>
+          <div id="analyticsTable" class="muted">memuat…</div>
+          <div id="ytReauth" style="margin-top:12px"></div>
+          <div id="commentsPanel" style="margin-top:12px"></div>
+        </div>
+      </section>
+
+      <!-- 6. PENGATURAN & STATUS -->
+      <section id="view-status" class="hidden">
+        <div class="card"><h2>Status &amp; Koneksi</h2><div id="statusList">memuat…</div></div>
+        <div class="card"><h2>Pemakaian AI per Agen</h2><div id="aiUsageTable" class="muted">memuat…</div></div>
+        <div class="card">
+          <h2>Otak AI / OmniRoute (Model &amp; Auto-Fallback)</h2>
+          <p class="muted">Jika model utama sedang limit/error, KontenHub otomatis pindah ke model fallback.</p>
+          <div class="row">
+            <div style="flex:1"><label>Model Utama</label><input id="ai-model-primary" list="omniModelList" placeholder="agy/gemini-3.5-flash-lite"></div>
+            <div style="flex:1"><label>Model Fallback (opsional)</label><input id="ai-model-fallback" list="omniModelList" placeholder="auto/gemini"></div>
+          </div>
+          <datalist id="omniModelList"></datalist>
+          <div class="row">
+            <button class="primary" onclick="saveAiModelSettings()">Simpan (owner)</button>
+            <button class="ghost" onclick="loadAiModelSettings(true)">↻ Muat Katalog Model OmniRoute</button>
+            <span id="aiModelMsg" class="muted"></span>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Integrasi Agen Muse (Token API &amp; Webhook)</h2>
+          <p class="muted">Khusus owner (<code>yogi</code>). Buat Bearer Token permanen agar agen Muse (<b>jkowi</b> / <b>vigay</b>) bisa akses <code>GET /api/agent/inbox</code> tanpa cookie, dan pasang URL webhook opsional untuk trigger instan saat ada @mention, DM, atau tugas baru.</p>
+          <div id="agentTokenBanner"></div>
+          <div id="agentSettingsList" class="muted">memuat…</div>
+        </div>
+        <div class="card">
+          <h2>Notifikasi Telegram (Opsional)</h2>
+          <p class="muted" id="tgStatus">memuat status Telegram…</p>
+          <div class="row">
+            <div style="flex:1"><label>Bot Token (kosongkan jika tidak diubah)</label><input id="tg-token" type="password" placeholder="123456:ABC-..."></div>
+            <div style="flex:1"><label>Chat ID (grup atau pribadi)</label><input id="tg-chat" placeholder="cth: -100123456789"></div>
+          </div>
+          <div class="row">
+            <button class="primary" onclick="saveTelegram()">Simpan (owner)</button>
+            <button class="ghost" onclick="testTelegram()">🔔 Kirim Tes</button>
+            <span id="tgMsg" class="muted"></span>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Rule per Destinasi (Page / Channel)</h2>
+          <p class="muted">AI Caption, pembuatan job, dan slot picker otomatis mengikuti rule destinasi yang dipilih.</p>
+          <label>Pilih Destinasi</label>
+          <select id="dr-target" onchange="renderDestRuleForm()">
+            <option value="yt-moodbyte">YouTube — MoodByte (yt-moodbyte)</option>
+            <option value="fb-moodbyte">Facebook — MoodByte Page (fb-moodbyte)</option>
+            <option value="yt-askhila">YouTube — Askhila Media (yt-askhila)</option>
+          </select>
+          <div class="row">
+            <div style="flex:1">
+              <label>Bahasa</label>
+              <select id="dr-lang"><option value="en">English (en)</option><option value="id">Bahasa Indonesia (id)</option></select>
+            </div>
+            <div style="flex:1">
+              <label>Default Privasi</label>
+              <select id="dr-privacy"><option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select>
+            </div>
+            <div style="flex:1">
+              <label style="display:block;margin-top:18px"><input type="checkbox" id="dr-short" style="width:auto"> Default Shorts</label>
+            </div>
+          </div>
+          <div class="row">
+            <div style="flex:1"><label>Audiens</label><input id="dr-audience"></div>
+            <div style="flex:1"><label>Format / Durasi</label><input id="dr-format"></div>
+          </div>
+          <div class="row">
+            <div style="flex:1"><label>Jam Tayang WIB (pisah koma, mis. 00:00, 07:00)</label><input id="dr-slots" placeholder="00:00, 07:00"></div>
+            <div style="width:140px"><label>Cadence / hari</label><input id="dr-cadence" type="number" min="1" max="12"></div>
+          </div>
+          <label>Aturan Judul</label><input id="dr-title-rules">
+          <label>CTA</label><input id="dr-cta">
+          <label>Hashtags</label><input id="dr-hashtags">
+          <label>Template Caption</label><textarea id="dr-tpl" rows="2"></textarea>
+          <label>Catatan Destinasi</label><input id="dr-notes">
+          <div class="row">
+            <button class="primary" onclick="saveDestRule()">Simpan Rule Destinasi (owner)</button>
+            <span id="dr-msg" class="muted"></span>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Shared Knowledge (Brand &amp; Aturan Umum)</h2>
+          <label>Brand / konteks</label><textarea id="k-brand" rows="3"></textarea>
+          <label>Aturan umum (satu per baris)</label><textarea id="k-rules" rows="4"></textarea>
+          <button class="primary" onclick="saveKnowledge()">Simpan (owner saja)</button> <span id="kmsg" class="muted"></span>
+        </div>
+        <div class="card">
+          <h2>Aturan Main</h2>
+          <ul style="font-size:14px;line-height:1.7;margin:0;padding-left:20px">
+            <li>FB hanya <b>MoodByte Page</b>. YT hanya <b>Askhila Media + MoodByte</b>.</li>
+            <li>Profil utama Facebook <b>tidak</b> diposting dari aplikasi ini (tetap Jkowi).</li>
+            <li>Video dibaca langsung dari NAS — tidak ada copy file ke 4X.</li>
+            <li>Worker mengecek antrean tiap 60 detik (FIFO) dengan auto-retry 2x untuk error jaringan sementara.</li>
+            <li>Job <b>Draft</b> &amp; <b>Menunggu Approval</b> tidak pernah diposting otomatis sampai disetujui.</li>
+          </ul>
+        </div>
+      </section>
+
+    </div>
+  </main>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

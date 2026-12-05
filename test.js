@@ -1,0 +1,982 @@
+// Automated verification suite for KontenHub (Node built-in test runner, zero deps)
+// Run: node --test test.js
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const vm = require('vm');
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'kontenhub-test-'));
+const NAS_DIR = path.join(TMP, 'nas');
+const VID_DIR = path.join(NAS_DIR, 'videos', 'moodbyte-platformer');
+const ENV_FILE = path.join(TMP, '.env');
+const USERS_FILE = path.join(TMP, 'users.json');
+const SESSIONS_FILE = path.join(TMP, 'sessions.json');
+
+fs.mkdirSync(VID_DIR, { recursive: true });
+fs.writeFileSync(path.join(VID_DIR, '2026-12-05-test-video.mp4'), Buffer.from('0123456789ABCDEFGHIJ')); // 20 bytes
+fs.writeFileSync(path.join(VID_DIR, 'empty.mp4'), Buffer.alloc(0));
+fs.writeFileSync(ENV_FILE, 'OMNIROUTE_API_KEY=test-key\nYT_MOODBYTE_REFRESH_TOKEN=old-token\n');
+
+const yogiSalt = '1111222233334444';
+const jkowiSalt = '5555666677778888';
+const usersSeed = {
+  yogi: { hash: 'scrypt$' + yogiSalt + '$' + crypto.scryptSync('yogi-pass', yogiSalt, 64).toString('hex') },
+  jkowi: { salt: jkowiSalt, hash: crypto.createHash('sha256').update(jkowiSalt + ':jkowi-pass').digest('hex') },
+  vigay: { hash: 'scrypt$' + yogiSalt + '$' + crypto.scryptSync('vigay-pass', yogiSalt, 64).toString('hex') },
+};
+fs.writeFileSync(USERS_FILE, JSON.stringify(usersSeed, null, 2));
+
+process.env.NAS_ROOT = NAS_DIR;
+process.env.CONFIG_PATH = ENV_FILE;
+process.env.USERS_PATH = USERS_FILE;
+process.env.SESSIONS_PATH = SESSIONS_FILE;
+process.env.PORT = '0';
+
+const { createServer } = require('./server');
+const { updateEnvKey, toWibDateStr, CFG } = require('./lib/config');
+const { SESSIONS, loadPersistedSessions } = require('./lib/auth');
+const { aiCircuit, getAiCircuitStatus } = require('./lib/integrations');
+const { saveJob, getJob, addJob } = require('./lib/store');
+const { recoverStuckJobs, workerTick, isTransientError } = require('./lib/worker');
+const { handleTelegramUpdate } = require('./lib/telegram-bot');
+const { verifyYouTubePost } = require('./lib/integrations');
+
+let server, baseUrl;
+
+async function req(urlPath, opts) {
+  opts = opts || {};
+  const headers = Object.assign({}, opts.headers);
+  if (opts.cookie) headers.Cookie = opts.cookie;
+  const res = await fetch(baseUrl + urlPath, {
+    method: opts.method || 'GET',
+    headers,
+    body: opts.body,
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch (e) { }
+  return { status: res.status, headers: res.headers, text, json };
+}
+
+async function loginAs(username, password, extraHeaders) {
+  const r = await req('/api/auth/login', {
+    method: 'POST',
+    headers: Object.assign({ 'Content-Type': 'application/json' }, extraHeaders),
+    body: JSON.stringify({ username, password }),
+  });
+  const setCookie = r.headers.get('set-cookie') || '';
+  const m = setCookie.match(/(kontenhub_session=[a-f0-9]{48})/);
+  return { res: r, cookie: m ? m[1] : '', setCookie };
+}
+
+test.before(async () => {
+  server = createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  baseUrl = 'http://127.0.0.1:' + server.address().port;
+});
+
+test.after(async () => {
+  await new Promise(resolve => server.close(resolve));
+  fs.rmSync(TMP, { recursive: true, force: true });
+});
+
+test('1. Static syntax & frontend HTML/CSS/JS integrity (6-menu UX)', () => {
+  for (const rel of ['server.js', 'lib/config.js', 'lib/auth.js', 'lib/store.js', 'lib/schedule.js', 'lib/telegram-bot.js', 'lib/integrations.js', 'lib/worker.js', 'public/app.js']) {
+    const code = fs.readFileSync(path.join(__dirname, rel), 'utf8');
+    new vm.Script(code, { filename: rel });
+  }
+  const css = fs.readFileSync(path.join(__dirname, 'public', 'style.css'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(__dirname, 'public', 'app.js'), 'utf8');
+
+  // Semua CSS var(--...) terdefinisi
+  const definedVars = new Set([...css.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g)].map(m => m[1]));
+  for (const src of [css, html, js]) {
+    for (const m of src.matchAll(/var\((--[a-zA-Z0-9-]+)\)/g)) {
+      assert.ok(definedVars.has(m[1]), 'CSS variable tidak terdefinisi: ' + m[1]);
+    }
+  }
+  // Navbar ramping: tepat 6 menu utama
+  const navButtons = [...html.matchAll(/<button data-view="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(navButtons, ['dashboard', 'content', 'schedule', 'office', 'analytics', 'status']);
+
+  // Semua getElementById('...') statis di app.js ada di index.html atau dibuat dinamis di app.js
+  const allIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
+  for (const m of js.matchAll(/\bid="([^"]+)"/g)) allIds.add(m[1]);
+  for (const m of js.matchAll(/getElementById\('([^']+)'\)/g)) {
+    assert.ok(allIds.has(m[1]), 'ID tidak ditemukan di HTML/JS: ' + m[1]);
+  }
+  // Semua onclick="fn(" terdefinisi di app.js
+  const definedFns = new Set([...js.matchAll(/function\s+([a-zA-Z0-9_]+)\s*\(/g)].map(m => m[1]));
+  for (const m of html.matchAll(/onclick="([a-zA-Z0-9_]+)\(/g)) {
+    assert.ok(definedFns.has(m[1]), 'Fungsi onclick tidak terdefinisi: ' + m[1]);
+  }
+  assert.ok(js.includes('/\\.mp4$/i'), 'regex \\.mp4 harus utuh di public/app.js');
+});
+
+test('2. Public routes accessible & default-deny auth blocks all protected routes', async () => {
+  for (const p of ['/', '/style.css', '/app.js', '/health', '/api/auth/me']) {
+    const r = await req(p);
+    assert.equal(r.status, 200, p + ' harus 200');
+  }
+  const protectedGets = [
+    '/api/notifications/summary', '/api/queue', '/api/jobs/abc', '/api/videos', '/api/videos/usage',
+    '/api/videos/meta', '/api/thumbnails', '/api/discussions?channel=umum',
+    '/api/stream?path=videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+    '/api/calendar', '/api/analytics', '/api/analytics/yt-auth-url?channel=moodbyte',
+    '/api/fb/comments?video_id=123', '/api/yt/comments?video_id=123&channel=moodbyte',
+    '/api/settings/telegram', '/api/office/ai/usage', '/api/office/overview',
+    '/api/office/status', '/api/office/knowledge', '/api/office/inbox',
+    '/api/office/sent', '/api/office/tasks', '/api/office/suggest-assignee',
+  ];
+  for (const p of protectedGets) {
+    const r = await req(p);
+    assert.equal(r.status, 401, p + ' harus 401 tanpa login');
+  }
+});
+
+test('3. Login, scrypt migration, persistent sessions, Secure cookie & rate limiting', async () => {
+  const jLogin = await loginAs('jkowi', 'jkowi-pass', { 'x-forwarded-proto': 'https' });
+  assert.equal(jLogin.res.status, 200);
+  assert.ok(jLogin.setCookie.includes('Secure'));
+  const savedUsers = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
+  assert.ok(savedUsers.jkowi.hash.startsWith('scrypt$'));
+  assert.equal(savedUsers.jkowi.salt, undefined);
+
+  // Sesi persisten bertahan setelah simulasi restart (SESSIONS.clear() -> loadPersistedSessions())
+  assert.ok(fs.existsSync(SESSIONS_FILE), 'sessions.json harus tersimpan');
+  SESSIONS.clear();
+  loadPersistedSessions();
+  const meAfterRestart = await req('/api/auth/me', { cookie: jLogin.cookie });
+  assert.equal(meAfterRestart.json.user, 'jkowi', 'Sesi harus bertahan pasca-restart');
+
+  for (let i = 0; i < 10; i++) {
+    const fail = await loginAs('yogi', 'salah-' + i, { 'x-forwarded-for': '203.0.113.99' });
+    assert.equal(fail.res.status, 401);
+  }
+  const blocked = await loginAs('yogi', 'yogi-pass', { 'x-forwarded-for': '203.0.113.99' });
+  assert.equal(blocked.res.status, 429);
+});
+
+test('4. Security: Mass Assignment, Path Traversal, Owner-only routes, Invalid JSON', async () => {
+  const { cookie: jCookie } = await loginAs('jkowi', 'jkowi-pass');
+
+  const evil = await req('/api/queue', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      target: 'fb-moodbyte', id: '../../../users', status: 'posted', created_by: 'yogi', dry_run: true,
+    }),
+  });
+  assert.equal(evil.status, 201);
+  assert.match(evil.json.job.id, /^[a-z0-9]+$/);
+  assert.equal(evil.json.job.status, 'queued');
+  assert.equal(evil.json.job.created_by, 'jkowi');
+  await req('/api/jobs/' + evil.json.job.id, { method: 'DELETE', cookie: jCookie });
+
+  assert.equal((await req('/api/jobs/..%2F..%2Fusers', { cookie: jCookie })).status, 404);
+  assert.equal((await req('/api/analytics/yt-auth-code', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: 'moodbyte', code: 'dummy' }),
+  })).status, 403);
+  assert.equal((await req('/api/settings/telegram', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bot_token: 'x', chat_id: '1' }),
+  })).status, 403);
+  assert.equal((await req('/api/queue', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' }, body: '{broken',
+  })).status, 400);
+  assert.equal((await req('/api/queue', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' }, body: 'null',
+  })).status, 400);
+});
+
+test('5. Dry-run promotion, worker recovery, FIFO & auto-retry transient detection', async () => {
+  const { cookie } = await loginAs('yogi', 'yogi-pass');
+  const created = await req('/api/queue', {
+    method: 'POST', cookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4', target: 'fb-moodbyte', title: 'Dry Test', dry_run: true }),
+  });
+  const jobId = created.json.job.id;
+
+  const dryRes = await req('/api/jobs/' + jobId + '/post', { method: 'POST', cookie });
+  assert.equal(dryRes.json.job.status, 'dry_run_ok');
+
+  const liveRes = await req('/api/jobs/' + jobId + '/post', { method: 'POST', cookie });
+  assert.equal(liveRes.json.job.dry_run, false);
+  assert.equal(liveRes.json.job.status, 'failed');
+  await req('/api/jobs/' + jobId, { method: 'DELETE', cookie });
+
+  const stuck = addJob({ file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4', target: 'fb-moodbyte', title: 'Stuck Job' }, 'yogi');
+  stuck.status = 'posting';
+  saveJob(stuck);
+  assert.equal(recoverStuckJobs(), 1);
+  assert.equal(getJob(stuck.id).status, 'failed');
+  await req('/api/jobs/' + stuck.id, { method: 'DELETE', cookie });
+
+  // FIFO order
+  const older = addJob({ file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4', target: 'fb-moodbyte', title: 'Older', dry_run: true }, 'yogi');
+  older.created_at = '2026-12-01T01:00:00.000Z';
+  saveJob(older);
+  const newer = addJob({ file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4', target: 'yt-moodbyte', title: 'Newer', dry_run: true }, 'yogi');
+  newer.created_at = '2026-12-02T01:00:00.000Z';
+  saveJob(newer);
+  await workerTick();
+  assert.equal(getJob(older.id).status, 'dry_run_ok');
+  assert.equal(getJob(newer.id).status, 'queued');
+  await req('/api/jobs/' + older.id, { method: 'DELETE', cookie });
+  await req('/api/jobs/' + newer.id, { method: 'DELETE', cookie });
+
+  assert.equal(isTransientError('fetch failed: ECONNRESET'), true);
+  assert.equal(isTransientError('FB Graph HTTP 503: unavailable'), true);
+  assert.equal(isTransientError('file tidak ditemukan'), false);
+});
+
+test('6. Multi-target posting, Edit Job & Draft/Approval workflow', async () => {
+  const { cookie: jCookie } = await loginAs('jkowi', 'jkowi-pass');
+  const { cookie: yCookie } = await loginAs('yogi', 'yogi-pass');
+
+  // Multi-target MoodByte FB + YT sebagai draft
+  const multi = await req('/api/queue', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      targets: ['fb-moodbyte', 'yt-moodbyte'],
+      title: 'Multi Target Video',
+      initial_status: 'draft',
+    }),
+  });
+  assert.equal(multi.status, 201);
+  assert.equal(multi.json.jobs.length, 2);
+  const fbJobId = multi.json.jobs[0].id;
+  const ytJobId = multi.json.jobs[1].id;
+  assert.equal(multi.json.jobs[0].status, 'draft');
+
+  // Edit job judul & caption
+  const edited = await req('/api/jobs/' + fbJobId, {
+    method: 'PATCH', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: 'Judul Sudah Diedit', caption: 'Caption baru' }),
+  });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.json.job.title, 'Judul Sudah Diedit');
+
+  // Ajukan review owner -> status pending_approval (worker tidak boleh memproses)
+  const sub = await req('/api/jobs/' + fbJobId + '/submit-review', { method: 'POST', cookie: jCookie });
+  assert.equal(sub.status, 200);
+  assert.equal(sub.json.job.status, 'pending_approval');
+
+  // Non-owner tidak bisa approve atau posting job pending_approval
+  assert.equal((await req('/api/jobs/' + fbJobId + '/approve', { method: 'POST', cookie: jCookie })).status, 403);
+  assert.equal((await req('/api/jobs/' + fbJobId + '/post', { method: 'POST', cookie: jCookie })).status, 403);
+
+  // Worker tidak memproses pending_approval maupun draft
+  await workerTick();
+  assert.equal(getJob(fbJobId).status, 'pending_approval');
+  assert.equal(getJob(ytJobId).status, 'draft');
+
+  // Owner minta revisi -> kembali ke draft dengan review_note
+  const rev = await req('/api/jobs/' + fbJobId + '/request-revision', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note: 'Perbaiki hashtag' }),
+  });
+  assert.equal(rev.status, 200);
+  assert.equal(rev.json.job.status, 'draft');
+  assert.equal(rev.json.job.review_note, 'Perbaiki hashtag');
+
+  // Ajukan lagi lalu owner setujui -> masuk queued
+  await req('/api/jobs/' + fbJobId + '/submit-review', { method: 'POST', cookie: jCookie });
+  const app = await req('/api/jobs/' + fbJobId + '/approve', { method: 'POST', cookie: yCookie });
+  assert.equal(app.status, 200);
+  assert.equal(app.json.job.status, 'queued');
+
+  await req('/api/jobs/' + fbJobId, { method: 'DELETE', cookie: yCookie });
+  await req('/api/jobs/' + ytJobId, { method: 'DELETE', cookie: yCookie });
+});
+
+test('7. Ruang Diskusi (channels, thread reply, @mention, ref attachment, unread) & notifications', async () => {
+  const { cookie: jCookie } = await loginAs('jkowi', 'jkowi-pass');
+  const { cookie: yCookie } = await loginAs('yogi', 'yogi-pass');
+
+  const p1 = await req('/api/discussions', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      channel: 'moodbyte',
+      text: 'Halo @yogi cek video baru ini dong',
+      ref: { type: 'video', id: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4', label: 'test-video.mp4' },
+    }),
+  });
+  assert.equal(p1.status, 201);
+  assert.deepEqual(p1.json.post.mentions, ['yogi']);
+  assert.equal(p1.json.post.ref.type, 'video');
+
+  // Reply thread
+  const rep = await req('/api/discussions', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: 'moodbyte', parent_id: p1.json.post.id, text: 'Oke @jkowi siap!' }),
+  });
+  assert.equal(rep.status, 201);
+  assert.equal(rep.json.post.parent_id, p1.json.post.id);
+
+  // Notifications summary untuk yogi harus menunjukkan unread di #moodbyte >= 1
+  const sum1 = await req('/api/notifications/summary', { cookie: yCookie });
+  assert.equal(sum1.status, 200);
+  assert.ok(sum1.json.unread_by_channel.moodbyte >= 1);
+  assert.ok(sum1.json.unread_mentions >= 1);
+  assert.ok(Array.isArray(sum1.json.online_users));
+
+  // Tandai #moodbyte sudah dibaca -> unread turun jadi 0
+  await req('/api/discussions/moodbyte/read', { method: 'POST', cookie: yCookie });
+  const sum2 = await req('/api/notifications/summary', { cookie: yCookie });
+  assert.equal(sum2.json.unread_by_channel.moodbyte, 0);
+
+  // Hapus thread
+  assert.equal((await req('/api/discussions/' + rep.json.post.id, { method: 'DELETE', cookie: yCookie })).status, 200);
+  assert.equal((await req('/api/discussions/' + p1.json.post.id, { method: 'DELETE', cookie: yCookie })).status, 200);
+});
+
+test('8. Video metadata, Custom Thumbnail upload (magic bytes) & Caption Templates & Telegram config', async () => {
+  const { cookie: yCookie } = await loginAs('yogi', 'yogi-pass');
+
+  // Set video meta
+  const vmRes = await req('/api/videos/meta', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4', status: 'ready', note: 'Audio mantap' }),
+  });
+  assert.equal(vmRes.status, 200);
+  assert.equal(vmRes.json.meta.status, 'ready');
+  const vmGet = await req('/api/videos/meta', { cookie: yCookie });
+  assert.equal(vmGet.json.meta['videos/moodbyte-platformer/2026-12-05-test-video.mp4'].note, 'Audio mantap');
+
+  // Upload thumbnail PNG valid (1x1 transparent PNG)
+  const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const up = await req('/api/thumbnails/upload', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename: 'cover.png', data: 'data:image/png;base64,' + pngB64 }),
+  });
+  assert.equal(up.status, 201);
+  assert.ok(up.json.thumbnail.path.startsWith('thumbnails/'));
+
+  // File bukan gambar harus ditolak 400
+  const fake = await req('/api/thumbnails/upload', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename: 'evil.png', data: Buffer.from('not-an-image-at-all').toString('base64') }),
+  });
+  assert.equal(fake.status, 400);
+
+  // Preview thumbnail via /api/thumbnails/view
+  const viewThumb = await req('/api/thumbnails/view?path=' + encodeURIComponent(up.json.thumbnail.path), { cookie: yCookie });
+  assert.equal(viewThumb.status, 200);
+
+  // Shared knowledge + Caption templates
+  const kn = await req('/api/office/knowledge', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      templates: { 'yt-askhila': { cta: 'Subscribe Askhila!', hashtags: '#Persib #Koplo' } },
+    }),
+  });
+  assert.equal(kn.status, 200);
+  assert.equal(kn.json.knowledge.templates['yt-askhila'].cta, 'Subscribe Askhila!');
+
+  // Telegram settings (simpan ke .env tanpa membocorkan token di GET)
+  const tgSet = await req('/api/settings/telegram', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bot_token: '12345:secret-token', chat_id: '-100999' }),
+  });
+  assert.equal(tgSet.status, 200);
+  assert.equal(tgSet.json.configured, true);
+  assert.equal(tgSet.json.bot_token, undefined);
+});
+
+test('9. Calendar WIB + result.url, Office DM ACK/delete, Tasks blocked->resume & Stream Range', async () => {
+  const { cookie: jCookie } = await loginAs('jkowi', 'jkowi-pass');
+  const { cookie: yCookie } = await loginAs('yogi', 'yogi-pass');
+
+  // Calendar WIB + URL
+  assert.equal(toWibDateStr('2026-12-04T18:30:00.000Z'), '2026-12-05');
+  const cj = addJob({ file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4', target: 'yt-moodbyte', title: 'Cal URL' }, 'yogi');
+  cj.status = 'posted';
+  cj.posted_at = '2026-12-04T18:30:00.000Z';
+  cj.result = { post_id: 'abc123', url: 'https://www.youtube.com/shorts/abc123' };
+  saveJob(cj);
+  const cal = await req('/api/calendar?month=2026-12', { cookie: yCookie });
+  const found = cal.json.jobs.find(x => x.id === cj.id);
+  assert.equal(found.date, '2026-12-05');
+  assert.equal(found.url, 'https://www.youtube.com/shorts/abc123');
+  await req('/api/jobs/' + cj.id, { method: 'DELETE', cookie: yCookie });
+
+  // DM unread ACK + delete
+  const before = (await req('/api/office/overview', { cookie: yCookie })).json.messages.unread;
+  const dm = await req('/api/office/messages', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ to: 'yogi', type: 'dm', subject: 'Halo', body: 'Tes' }),
+  });
+  assert.equal((await req('/api/office/overview', { cookie: yCookie })).json.messages.unread, before + 1);
+  await req('/api/office/messages/' + dm.json.message.id + '/ack', { method: 'POST', cookie: yCookie });
+  assert.equal((await req('/api/office/overview', { cookie: yCookie })).json.messages.unread, before);
+  assert.equal((await req('/api/office/messages/' + dm.json.message.id, { method: 'DELETE', cookie: yCookie })).status, 200);
+
+  // Task blocked -> resume -> submit -> review
+  const tk = await req('/api/office/tasks', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ assigned_to: 'jkowi', type: 'caption', title: 'Task Test' }),
+  });
+  const tid = tk.json.task.id;
+  await req('/api/office/tasks/' + tid + '/claim', { method: 'POST', cookie: jCookie });
+  await req('/api/office/tasks/' + tid + '/update', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'blocked', note: 'tunggu' }),
+  });
+  const resTask = await req('/api/office/tasks/' + tid + '/update', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'in_progress' }),
+  });
+  assert.equal(resTask.json.task.status, 'in_progress');
+  await req('/api/office/tasks/' + tid + '/submit', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ result: 'OK' }),
+  });
+  assert.equal((await req('/api/office/tasks/' + tid + '/update', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'open' }),
+  })).status, 409);
+  assert.equal((await req('/api/office/tasks/' + tid + '/review', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ decision: 'approve' }),
+  })).json.task.status, 'completed');
+
+  // Stream Range & Circuit Breaker & Env $ safety
+  const vp = '/api/stream?path=' + encodeURIComponent('videos/moodbyte-platformer/2026-12-05-test-video.mp4');
+  assert.equal((await req(vp, { cookie: yCookie, headers: { Range: 'bytes=-5' } })).text, 'FGHIJ');
+  assert.equal((await req(vp, { cookie: yCookie, headers: { Range: 'bytes=abc' } })).status, 416);
+
+  aiCircuit.fails = 3;
+  aiCircuit.trippedAt = Date.now() - (11 * 60 * 1000);
+  assert.equal(getAiCircuitStatus().tripped, false);
+  aiCircuit.fails = 0;
+
+  updateEnvKey('YT_MOODBYTE_REFRESH_TOKEN', '1//tok$$$&end');
+  assert.equal(CFG.YT_MOODBYTE_REFRESH_TOKEN, '1//tok$$$&end');
+});
+
+test('10. Agent Bearer Token auth, GET /api/agent/inbox & outbound webhook trigger', async () => {
+  const http = require('http');
+  const { cookie: yCookie } = await loginAs('yogi', 'yogi-pass');
+  const { cookie: jCookie } = await loginAs('jkowi', 'jkowi-pass');
+
+  // Non-owner dilarang kelola token/webhook agen
+  assert.equal((await req('/api/settings/agents', { cookie: jCookie })).status, 403);
+  assert.equal((await req('/api/settings/agents/jkowi/token', { method: 'POST', cookie: jCookie })).status, 403);
+
+  // Owner buat Bearer token untuk jkowi
+  const gen = await req('/api/settings/agents/jkowi/token', { method: 'POST', cookie: yCookie });
+  assert.equal(gen.status, 200);
+  assert.ok(gen.json.token.startsWith('kh_jkowi_'));
+  const bearer = 'Bearer ' + gen.json.token;
+
+  // jkowi akses /api/agent/inbox hanya pakai Authorization: Bearer (tanpa cookie!)
+  const inbox1 = await req('/api/agent/inbox', { headers: { Authorization: bearer } });
+  assert.equal(inbox1.status, 200);
+  assert.equal(inbox1.json.agent, 'jkowi');
+  assert.equal(typeof inbox1.json.has_work, 'boolean');
+
+  // Siapkan mock webhook receiver lokal untuk memverifikasi trigger instan
+  const received = [];
+  const whServer = http.createServer((wreq, wres) => {
+    let b = '';
+    wreq.on('data', c => { b += c; });
+    wreq.on('end', () => {
+      try { received.push({ headers: wreq.headers, body: JSON.parse(b) }); } catch (e) {}
+      wres.writeHead(200);
+      wres.end('ok');
+    });
+  });
+  await new Promise(resolve => whServer.listen(0, '127.0.0.1', resolve));
+  const whUrl = 'http://127.0.0.1:' + whServer.address().port + '/trigger';
+
+  try {
+    const setWh = await req('/api/settings/agents/jkowi/webhook', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ webhook_url: whUrl, secret: 'rahasia123' }),
+    });
+    assert.equal(setWh.status, 200);
+
+    // Tes webhook manual
+    const testWh = await req('/api/settings/agents/jkowi/webhook/test', { method: 'POST', cookie: yCookie });
+    assert.equal(testWh.status, 200);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].body.event, 'test');
+    assert.equal(received[0].headers['x-kontenhub-secret'], 'rahasia123');
+
+    // Mention @jkowi di diskusi -> harus memicu webhook 'mention' & muncul di /api/agent/inbox
+    const post = await req('/api/discussions', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel: 'umum', text: 'Halo @jkowi tolong cek ini' }),
+    });
+    assert.equal(post.status, 201);
+    await new Promise(r => setTimeout(r, 150));
+    assert.ok(received.some(x => x.body.event === 'mention' && x.body.agent === 'jkowi'));
+
+    const inbox2 = await req('/api/agent/inbox', { headers: { Authorization: bearer } });
+    assert.equal(inbox2.json.has_work, true);
+    assert.ok(inbox2.json.counts.unread_mentions >= 1);
+
+    // Bersihkan & cabut token
+    await req('/api/discussions/' + post.json.post.id, { method: 'DELETE', cookie: yCookie });
+    await req('/api/settings/agents/jkowi/token', { method: 'DELETE', cookie: yCookie });
+    const revoked = await req('/api/agent/inbox', { headers: { Authorization: bearer } });
+    assert.equal(revoked.status, 401, 'Token yang dicabut harus langsung 401');
+  } finally {
+    await new Promise(resolve => whServer.close(resolve));
+  }
+});
+
+test('11. OmniRoute AI Co-Manager (auto-fallback, @ai reply, prep-job, review-job, suggest-reply, daily-brief)', async () => {
+  const http = require('http');
+  const { cookie: yCookie } = await loginAs('yogi', 'yogi-pass');
+  const { cookie: jCookie } = await loginAs('jkowi', 'jkowi-pass');
+
+  // Mock OmniRoute server: primary model returns 503, fallback model succeeds!
+  const calls = [];
+  const omniMock = http.createServer((oreq, ores) => {
+    if (oreq.url === '/v1/models') {
+      ores.writeHead(200, { 'Content-Type': 'application/json' });
+      return ores.end(JSON.stringify({ data: [{ id: 'broken/primary' }, { id: 'ok/fallback' }] }));
+    }
+    let b = '';
+    oreq.on('data', c => { b += c; });
+    oreq.on('end', () => {
+      const payload = JSON.parse(b || '{}');
+      calls.push(payload.model);
+      if (payload.model === 'broken/primary') {
+        ores.writeHead(503, { 'Content-Type': 'application/json' });
+        return ores.end(JSON.stringify({ error: { message: 'rate limited' } }));
+      }
+      const sys = (payload.messages && payload.messages[0] && payload.messages[0].content) || '';
+      const reply = /JSON/i.test(sys)
+        ? '{"title":"Keep Moving Forward","caption":"Never stop climbing! #MoodByte #Motivation","tags":["moodbyte","motivation"]}'
+        : 'SIAP TAYANG — konten bagus dan sesuai aturan.';
+      ores.writeHead(200, { 'Content-Type': 'application/json' });
+      ores.end(JSON.stringify({ choices: [{ message: { content: reply } }] }));
+    });
+  });
+  await new Promise(resolve => omniMock.listen(0, '127.0.0.1', resolve));
+  const prevBase = CFG.OMNIROUTE_BASE_URL;
+  CFG.OMNIROUTE_BASE_URL = 'http://127.0.0.1:' + omniMock.address().port + '/v1';
+
+  try {
+    // Non-owner dilarang ubah model AI
+    assert.equal((await req('/api/settings/ai', {
+      method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ primary: 'x' }),
+    })).status, 403);
+
+    // Owner set primary (sengaja gagal) + fallback (sukses)
+    const setAi = await req('/api/settings/ai', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ primary: 'broken/primary', fallback: 'ok/fallback' }),
+    });
+    assert.equal(setAi.status, 200);
+    const getAi = await req('/api/settings/ai?models=1&refresh=1', { cookie: yCookie });
+    assert.equal(getAi.json.models.length, 2);
+
+    // 1) AI Prep Job (harus otomatis fallback ke ok/fallback & bikin job pending_approval)
+    const prep = await req('/api/ai/prep-job', {
+      method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4', target: 'yt-moodbyte' }),
+    });
+    assert.equal(prep.status, 201);
+    assert.equal(prep.json.used_fallback, true);
+    assert.equal(prep.json.model, 'ok/fallback');
+    assert.equal(prep.json.job.status, 'pending_approval');
+    assert.equal(prep.json.job.title, 'Keep Moving Forward');
+
+    // 2) AI Review Job
+    const rev = await req('/api/ai/review-job/' + prep.json.job.id, { method: 'POST', cookie: yCookie });
+    assert.equal(rev.status, 200);
+    assert.match(rev.json.review, /SIAP TAYANG/);
+    await req('/api/jobs/' + prep.json.job.id, { method: 'DELETE', cookie: yCookie });
+
+    // 3) AI Suggest Reply
+    const sr = await req('/api/ai/suggest-reply', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel: 'moodbyte', video_title: 'Test', comment: 'Awesome video!' }),
+    });
+    assert.equal(sr.status, 200);
+    assert.ok(sr.json.reply.length > 0);
+
+    // 4) AI Daily Brief + post ke #umum
+    const br = await req('/api/ai/daily-brief', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ post_to_channel: 'umum' }),
+    });
+    assert.equal(br.status, 200);
+    assert.ok(br.json.posted && br.json.posted.author === 'ai');
+    await req('/api/discussions/' + br.json.posted.id, { method: 'DELETE', cookie: yCookie });
+
+    // 5) Mention @ai di diskusi -> otomatis dijawab author 'ai' di thread yang sama
+    const disc = await req('/api/discussions', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel: 'moodbyte', text: 'Halo @ai bantu evaluasi minggu ini' }),
+    });
+    assert.equal(disc.status, 201);
+    assert.equal(disc.json.ai_triggered, true);
+    await new Promise(r => setTimeout(r, 200));
+    const feed = await req('/api/discussions?channel=moodbyte', { cookie: yCookie });
+    const aiReply = feed.json.posts.find(p => p.parent_id === disc.json.post.id && p.author === 'ai');
+    assert.ok(aiReply, 'Otak AI harus otomatis membalas di thread yang sama');
+    await req('/api/discussions/' + aiReply.id, { method: 'DELETE', cookie: yCookie });
+    await req('/api/discussions/' + disc.json.post.id, { method: 'DELETE', cookie: yCookie });
+  } finally {
+    CFG.OMNIROUTE_BASE_URL = prevBase;
+    await new Promise(resolve => omniMock.close(resolve));
+  }
+});
+
+test('12. Telegram Approve/Reject callbacks & Slot Picker + Collision 409 + Similar Theme Warning', async () => {
+  const { cookie: yCookie } = await loginAs('yogi', 'yogi-pass');
+  const { cookie: vCookie } = await loginAs('vigay', 'vigay-pass');
+
+  // Set authorized Telegram Chat ID untuk uji callback
+  CFG.TELEGRAM_CHAT_ID = '999888777';
+  const apiCalls = [];
+  const mockTgApi = async (method, payload) => { apiCalls.push({ method, payload }); return { ok: true }; };
+
+  // Buat 2 video terpisah untuk tes slot + tema mirip
+  fs.writeFileSync(path.join(VID_DIR, '2026-12-06-steady-ice.mp4'), Buffer.from('0123456789'));
+  fs.writeFileSync(path.join(VID_DIR, '2026-12-06-frozen-lake.mp4'), Buffer.from('0123456789'));
+
+  // 1) Slot picker yt-moodbyte harus punya cadence 00:00 & 07:00 WIB
+  const ns1 = await req('/api/schedule/next-slots?target=yt-moodbyte&count=6', { cookie: vCookie });
+  assert.equal(ns1.status, 200);
+  assert.deepEqual(ns1.json.slots_wib, ['00:00', '07:00']);
+  assert.ok(ns1.json.next_free_slot && ns1.json.next_free_slot.iso);
+  const slot1 = ns1.json.slots[0].iso;
+  const slot2 = ns1.json.slots[1].iso;
+
+  // 2) Buat job 1 ("Steady Steps Cross the Ice") di slot1 sebagai pending_approval
+  const j1 = await req('/api/queue', {
+    method: 'POST', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-06-steady-ice.mp4',
+      target: 'yt-moodbyte',
+      title: 'Steady Steps Cross the Ice',
+      scheduled_at: slot1,
+      initial_status: 'pending_approval',
+    }),
+  });
+  assert.equal(j1.status, 201);
+  const j1Id = j1.json.job.id;
+  assert.equal(j1.json.job.privacyStatus, 'public', 'Default privacy YT harus public');
+
+  // 3) Coba buat job 2 di slot1 yang sama -> harus ditolak 409 slot bentrok!
+  const conflict = await req('/api/queue', {
+    method: 'POST', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-06-frozen-lake.mp4',
+      target: 'yt-moodbyte',
+      title: 'The Frozen Lake',
+      scheduled_at: slot1,
+      initial_status: 'pending_approval',
+    }),
+  });
+  assert.equal(conflict.status, 409, 'Slot terisi harus ditolak 409');
+  assert.ok(conflict.json.suggested_slot, '409 harus menyertakan suggested_slot');
+
+  // 4) Buat job 2 ("The Frozen Lake") di slot2 -> lolos 201 tapi HARUS muncul peringatan tema mirip (ice_winter)!
+  const j2 = await req('/api/queue', {
+    method: 'POST', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-06-frozen-lake.mp4',
+      target: 'yt-moodbyte',
+      title: 'The Frozen Lake',
+      scheduled_at: slot2,
+      initial_status: 'pending_approval',
+    }),
+  });
+  assert.equal(j2.status, 201);
+  const j2Id = j2.json.job.id;
+  assert.ok(j2.json.warnings && j2.json.warnings.length >= 1, 'Harus ada peringatan tema mirip untuk Ice vs Frozen');
+  assert.ok(j2.json.warnings[0].matched_themes.includes('ice_winter'));
+
+  // 5) Callback Telegram dari chat_id asing -> HARUS ditolak!
+  const unauth = await handleTelegramUpdate({
+    callback_query: {
+      id: 'cb-bad',
+      data: 'approve:' + j1Id,
+      message: { chat: { id: 111222333 }, message_id: 10, text: 'Minta Approval' },
+    },
+  }, mockTgApi);
+  assert.equal(unauth.unauthorized, true);
+  assert.equal(getJob(j1Id).status, 'pending_approval', 'Job tidak boleh berubah dari chat asing');
+
+  // 6) Callback Telegram Approve dari chat_id Yogi -> status berubah jadi queued!
+  const okApp = await handleTelegramUpdate({
+    callback_query: {
+      id: 'cb-ok',
+      data: 'approve:' + j1Id,
+      message: { chat: { id: 999888777 }, message_id: 11, text: 'Minta Approval' },
+    },
+  }, mockTgApi);
+  assert.equal(okApp.action, 'approve');
+  assert.equal(getJob(j1Id).status, 'queued');
+  assert.equal(getJob(j1Id).approved_via, 'telegram');
+
+  // 7) Callback Telegram Reject dari chat_id Yogi -> status berubah jadi draft + review_note!
+  const okRej = await handleTelegramUpdate({
+    callback_query: {
+      id: 'cb-rej',
+      data: 'reject:' + j2Id,
+      message: { chat: { id: 999888777 }, message_id: 12, text: 'Minta Approval' },
+    },
+  }, mockTgApi);
+  assert.equal(okRej.action, 'reject');
+  assert.equal(getJob(j2Id).status, 'draft');
+  assert.ok(getJob(j2Id).review_note);
+
+  // 8) Perintah teks /revisi <id> <catatan> dari chat_id Yogi
+  const cmdRev = await handleTelegramUpdate({
+    message: { chat: { id: 999888777 }, text: '/revisi ' + j2Id + ' Geser tema 3 hari lagi' },
+  }, mockTgApi);
+  assert.equal(cmdRev.action, 'revisi_cmd');
+  assert.equal(getJob(j2Id).review_note, 'Geser tema 3 hari lagi');
+
+  // Cleanup
+  await req('/api/jobs/' + j1Id, { method: 'DELETE', cookie: yCookie });
+  await req('/api/jobs/' + j2Id, { method: 'DELETE', cookie: yCookie });
+});
+
+test('13. NAS Thumbnail path, Destination Rules per channel & Post-Posting Verification', async () => {
+  const { cookie: yCookie } = await loginAs('yogi', 'yogi-pass');
+  const { cookie: vCookie } = await loginAs('vigay', 'vigay-pass');
+
+  // 1) Thumbnail di NAS folder videos/ harus terdeteksi di GET /api/thumbnails & diterima di POST /api/queue
+  const jpgHeader = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0, 16, 0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1]);
+  fs.writeFileSync(path.join(VID_DIR, 'askhila-cover.jpg'), jpgHeader);
+  const thumbs = await req('/api/thumbnails', { cookie: vCookie });
+  assert.equal(thumbs.status, 200);
+  assert.ok(thumbs.json.thumbnails.some(t => t.path === 'videos/moodbyte-platformer/askhila-cover.jpg'));
+
+  const ytJob = await req('/api/queue', {
+    method: 'POST', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      target: 'yt-askhila',
+      title: 'Persib Juara Koplo',
+      thumbnail: 'videos/moodbyte-platformer/askhila-cover.jpg',
+      initial_status: 'draft',
+    }),
+  });
+  assert.equal(ytJob.status, 201);
+  assert.equal(ytJob.json.job.thumbnail, 'videos/moodbyte-platformer/askhila-cover.jpg');
+  assert.equal(ytJob.json.job.privacyStatus, 'public');
+  assert.equal(ytJob.json.job.isShort, false);
+  await req('/api/jobs/' + ytJob.json.job.id, { method: 'DELETE', cookie: yCookie });
+
+  // 2) Rule per destinasi (read + owner-only update)
+  const rulesRes = await req('/api/destinations/rules', { cookie: vCookie });
+  assert.equal(rulesRes.status, 200);
+  assert.equal(rulesRes.json.rules['yt-moodbyte'].language, 'en');
+  assert.deepEqual(rulesRes.json.rules['yt-moodbyte'].slots_wib, ['00:00', '07:00']);
+  assert.equal(rulesRes.json.rules['fb-moodbyte'].language, 'en');
+  assert.equal(rulesRes.json.rules['yt-askhila'].language, 'id');
+  assert.deepEqual(rulesRes.json.rules['yt-askhila'].slots_wib, ['19:00']);
+
+  // Non-owner dilarang ubah rule destinasi
+  assert.equal((await req('/api/destinations/yt-askhila/rules', {
+    method: 'PUT', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ slots_wib: ['20:00'] }),
+  })).status, 403);
+
+  // Owner ubah rule destinasi -> tersimpan & sinkron
+  const updRule = await req('/api/destinations/yt-askhila/rules', {
+    method: 'PUT', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ slots_wib: ['19:00', '21:00'], cta: 'Subscribe Askhila Media sekarang!' }),
+  });
+  assert.equal(updRule.status, 200);
+  assert.deepEqual(updRule.json.rule.slots_wib, ['19:00', '21:00']);
+  assert.equal(updRule.json.rule.cta, 'Subscribe Askhila Media sekarang!');
+
+  // 3) Verifikasi pasca-posting YouTube: cocok (ok=true) vs menyimpang privacy (ok=false)
+  const origFetch = global.fetch;
+  CFG.YT_CLIENT_ID = 'test-cid';
+  CFG.YT_CLIENT_SECRET = 'test-csec';
+  CFG.YT_MOODBYTE_REFRESH_TOKEN = 'test-ref';
+  try {
+    global.fetch = async (url) => {
+      if (String(url).includes('oauth2.googleapis.com')) {
+        return { ok: true, status: 200, json: async () => ({ access_token: 'tok', expires_in: 3600 }) };
+      }
+      return {
+        ok: true, status: 200,
+        json: async () => ({ items: [{ id: 'vid1', snippet: { title: 'My Title' }, status: { privacyStatus: 'public' } }] }),
+      };
+    };
+    const vOk = await verifyYouTubePost('vid1', 'moodbyte', { title: 'My Title', privacyStatus: 'public' });
+    assert.equal(vOk.ok, true);
+    assert.equal(vOk.checks.privacy_ok, true);
+    assert.equal(vOk.checks.title_ok, true);
+
+    // Simulasi penyimpangan: privacy aktual ternyata unlisted, padahal diharapkan public
+    global.fetch = async (url) => {
+      if (String(url).includes('oauth2.googleapis.com')) {
+        return { ok: true, status: 200, json: async () => ({ access_token: 'tok', expires_in: 3600 }) };
+      }
+      return {
+        ok: true, status: 200,
+        json: async () => ({ items: [{ id: 'vid1', snippet: { title: 'My Title' }, status: { privacyStatus: 'unlisted' } }] }),
+      };
+    };
+    const vBad = await verifyYouTubePost('vid1', 'moodbyte', { title: 'My Title', privacyStatus: 'public' });
+    assert.equal(vBad.ok, false);
+    assert.equal(vBad.checks.privacy_ok, false);
+    assert.ok(vBad.issues.some(x => /privacy tidak sesuai/i.test(x)));
+  } finally {
+    global.fetch = origFetch;
+  }
+});
+
+test('14. Dynamic FB Page & YT Channel, Dynamic Agents, Detail Recaps & Dynamic Chat Channels', async () => {
+  const { cookie: yCookie } = await loginAs('yogi', 'yogi-pass');
+  const { cookie: jCookie } = await loginAs('jkowi', 'jkowi-pass');
+
+  // Non-owner dilarang tambah Page/Channel, Agen, atau Channel diskusi
+  assert.equal((await req('/api/destinations', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ platform: 'facebook', slug: 'hack', name: 'Hack', page_id: '123456' }),
+  })).status, 403);
+  assert.equal((await req('/api/agents', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'hacker', password: 'secret' }),
+  })).status, 403);
+  assert.equal((await req('/api/discussions/channels', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: 'rahasia' }),
+  })).status, 403);
+
+  // 1) Tambah FB Page baru: Kisah Nusantara
+  const addFb = await req('/api/destinations', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      platform: 'facebook',
+      slug: 'kisah-nusantara',
+      name: 'Facebook — Kisah Nusantara',
+      page_id: '987654321012345',
+      token: 'EAA_DUMMY_NUSANTARA_TOKEN',
+      owner_agent: 'jkowi',
+      language: 'id',
+      slots_wib: ['19:00'],
+      cta: 'Follow Kisah Nusantara!',
+      hashtags: '#KisahNusantara #Sejarah',
+      description: 'Page cerita sejarah Nusantara.',
+    }),
+  });
+  assert.equal(addFb.status, 201);
+  assert.equal(addFb.json.destination.id, 'fb-kisah-nusantara');
+  assert.equal(addFb.json.destination.has_token, true);
+  assert.equal(addFb.json.destination.token, undefined, 'Token rahasia tidak boleh bocor di respons');
+
+  // 2) Tambah YT Channel baru: Kisah Nusantara YT + cek URL OAuth dinamis
+  const addYt = await req('/api/destinations', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      platform: 'youtube',
+      slug: 'kisah-nusantara',
+      name: 'YouTube — Kisah Nusantara',
+      owner_agent: 'vigay',
+      language: 'id',
+      slots_wib: ['20:00'],
+    }),
+  });
+  assert.equal(addYt.status, 201);
+  assert.equal(addYt.json.destination.id, 'yt-kisah-nusantara');
+  const ytUrl = await req('/api/analytics/yt-auth-url?channel=yt-kisah-nusantara', { cookie: yCookie });
+  assert.equal(ytUrl.status, 200);
+  assert.ok(ytUrl.json.url.includes('state=yt-kisah-nusantara'));
+
+  // 3) Buat job di destinasi baru & cek Rekap Detail Destinasi
+  const nj = await req('/api/queue', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      target: 'fb-kisah-nusantara',
+      title: 'Majapahit Episode 1',
+      initial_status: 'pending_approval',
+    }),
+  });
+  assert.equal(nj.status, 201);
+
+  const det = await req('/api/destinations/fb-kisah-nusantara/detail', { cookie: yCookie });
+  assert.equal(det.status, 200);
+  assert.equal(det.json.destination.cta, 'Follow Kisah Nusantara!');
+  assert.equal(det.json.stats.pending_approval_count, 1);
+  assert.equal(det.json.queue_jobs.length, 1);
+  assert.ok(det.json.next_slots && det.json.next_slots.slots.length > 0);
+
+  // Update CTA & arsipkan via PATCH
+  const updDest = await req('/api/destinations/fb-kisah-nusantara', {
+    method: 'PATCH', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cta: 'Ikuti Kisah Nusantara setiap hari!', active: false }),
+  });
+  assert.equal(updDest.status, 200);
+  assert.equal(updDest.json.destination.active, false);
+  await req('/api/jobs/' + nj.json.job.id, { method: 'DELETE', cookie: yCookie });
+
+  // 4) Tambah Agen baru ('analis') + login + Bearer token + @mention + Rekap Detail + Disable
+  const addAg = await req('/api/agents', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: 'analis',
+      display_name: 'Analis Konten',
+      role: 'analyst',
+      description: 'QC video dan baca analitik.',
+      password: 'analis-pass',
+      generate_token: true,
+    }),
+  });
+  assert.equal(addAg.status, 201);
+  assert.ok(addAg.json.token && addAg.json.token.startsWith('kh_analis_'));
+
+  // Login & Bearer auth untuk agen baru
+  const aLogin = await loginAs('analis', 'analis-pass');
+  assert.equal(aLogin.res.status, 200);
+  const aInbox = await req('/api/agent/inbox', { headers: { Authorization: 'Bearer ' + addAg.json.token } });
+  assert.equal(aInbox.status, 200);
+  assert.equal(aInbox.json.agent, 'analis');
+
+  // Tambah channel diskusi baru '#kisah-nusantara' & mention @analis
+  const addCh = await req('/api/discussions/channels', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: 'kisah-nusantara' }),
+  });
+  assert.equal(addCh.status, 201);
+  assert.ok(addCh.json.channels.includes('kisah-nusantara'));
+
+  const chatMsg = await req('/api/discussions', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: 'kisah-nusantara', text: 'Halo @analis cek channel baru ini' }),
+  });
+  assert.equal(chatMsg.status, 201);
+  assert.ok(chatMsg.json.post.mentions.includes('analis'), 'Agen baru harus otomatis dikenali di @mention');
+  await req('/api/discussions/' + chatMsg.json.post.id, { method: 'DELETE', cookie: yCookie });
+
+  // Rekap detail agen
+  const agDet = await req('/api/agents/analis/detail', { cookie: yCookie });
+  assert.equal(agDet.status, 200);
+  assert.equal(agDet.json.agent.role, 'analyst');
+  assert.equal(agDet.json.agent.has_token, true);
+  assert.ok(agDet.json.stats && typeof agDet.json.stats.ai_quota === 'number');
+
+  // Nonaktifkan agen -> login & Bearer langsung ditolak 401
+  const dis = await req('/api/agents/analis', {
+    method: 'PATCH', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ disabled: true }),
+  });
+  assert.equal(dis.status, 200);
+  assert.equal((await loginAs('analis', 'analis-pass')).res.status, 401);
+  assert.equal((await req('/api/agent/inbox', { headers: { Authorization: 'Bearer ' + addAg.json.token } })).status, 401);
+});
