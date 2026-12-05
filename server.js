@@ -30,7 +30,7 @@ const {
   logActivity, readActivity,
   aiUsageStats, readKnowledge, saveKnowledge, getDestinationRule, updateDestinationRule,
   listDestinations, getDestination, isValidDestination, createDestination, updateDestination,
-  getAgentProfile, saveAgentProfile, canUserApprove, listApproversForJob,
+  getAgentProfile, saveAgentProfile, hasFullAccess, canUserApprove, listApproversForJob,
   listContentBank, addContentBankItems, getContentBankItem, updateContentBankItem, deleteContentBankItem,
   getAiScheduleConfig, saveAiScheduleConfig,
 } = require('./lib/store');
@@ -187,6 +187,7 @@ route('GET', '/api/auth/me', (req, res, ctx) => {
     user: ctx.user,
     display_name: prof.display_name || ctx.user,
     role: prof.role || (ctx.user === 'yogi' ? 'owner' : 'agent'),
+    full_access: !!prof.full_access,
     can_approve: !!prof.can_approve,
     allow_self_approve: !!prof.allow_self_approve,
   });
@@ -211,6 +212,7 @@ route('POST', '/api/auth/login', async (req, res) => {
     ok: true,
     user: uname,
     role: prof.role || (uname === 'yogi' ? 'owner' : 'agent'),
+    full_access: !!prof.full_access,
     can_approve: !!prof.can_approve,
     allow_self_approve: !!prof.allow_self_approve,
   }, {
@@ -251,7 +253,7 @@ route('GET', '/api/agent/inbox', (req, res, ctx) => {
   const hasWork = (counts.unread_dm + counts.unread_discussions + counts.open_tasks + counts.revision_jobs + counts.pending_approvals) > 0;
   sendJson(res, 200, {
     agent: ctx.user,
-    permissions: { can_approve: !!prof.can_approve, allow_self_approve: !!prof.allow_self_approve },
+    permissions: { full_access: !!prof.full_access, can_approve: !!prof.can_approve, allow_self_approve: !!prof.allow_self_approve },
     has_work: hasWork,
     counts,
     unread_messages: unreadMessages.slice(0, 20),
@@ -263,9 +265,9 @@ route('GET', '/api/agent/inbox', (req, res, ctx) => {
   });
 });
 
-// Agent Bearer Token & Webhook settings (owner-only)
+// Agent Bearer Token & Webhook settings (owner / full_access)
 route('GET', '/api/settings/agents', (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner yang bisa melihat pengaturan agen' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa melihat pengaturan agen' });
   const agents = Object.keys(USERS).map(u => Object.assign({
     user: u,
     webhook_url: getAgentWebhookUrl(u),
@@ -277,8 +279,9 @@ route('GET', '/api/settings/agents', (req, res, ctx) => {
 });
 
 route('POST', '/api/settings/agents/:name/token', (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner yang bisa membuat token agen' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa membuat token agen' });
   const name = String(ctx.params.name || '').toLowerCase();
+  if (name === 'yogi' && ctx.user !== 'yogi') return sendJson(res, 403, { error: 'token akun owner utama (yogi) hanya bisa dikelola oleh yogi' });
   if (!USERS[name]) return sendJson(res, 404, { error: 'agen tidak dikenal' });
   const token = generateAgentToken(name);
   logActivity(ctx.user, 'agent_token_rotated', name);
@@ -286,8 +289,9 @@ route('POST', '/api/settings/agents/:name/token', (req, res, ctx) => {
 });
 
 route('DELETE', '/api/settings/agents/:name/token', (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner yang bisa mencabut token agen' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa mencabut token agen' });
   const name = String(ctx.params.name || '').toLowerCase();
+  if (name === 'yogi' && ctx.user !== 'yogi') return sendJson(res, 403, { error: 'token akun owner utama (yogi) hanya bisa dikelola oleh yogi' });
   if (!USERS[name]) return sendJson(res, 404, { error: 'agen tidak dikenal' });
   revokeAgentToken(name);
   logActivity(ctx.user, 'agent_token_revoked', name);
@@ -295,8 +299,9 @@ route('DELETE', '/api/settings/agents/:name/token', (req, res, ctx) => {
 });
 
 route('POST', '/api/settings/agents/:name/webhook', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner yang bisa mengatur webhook agen' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa mengatur webhook agen' });
   const name = String(ctx.params.name || '').toLowerCase();
+  if (name === 'yogi' && ctx.user !== 'yogi') return sendJson(res, 403, { error: 'webhook akun owner utama (yogi) hanya bisa diubah oleh yogi' });
   if (!USERS[name]) return sendJson(res, 404, { error: 'agen tidak dikenal' });
   const body = await readBody(req);
   const urlStr = String(body.webhook_url || '').trim();
@@ -312,7 +317,7 @@ route('POST', '/api/settings/agents/:name/webhook', async (req, res, ctx) => {
 });
 
 route('POST', '/api/settings/agents/:name/webhook/test', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner yang bisa tes webhook agen' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa tes webhook agen' });
   const name = String(ctx.params.name || '').toLowerCase();
   if (!USERS[name]) return sendJson(res, 404, { error: 'agen tidak dikenal' });
   const r = await sendAgentWebhook(name, 'test', {
@@ -461,7 +466,7 @@ route('GET', '/api/destinations/:id/detail', (req, res, ctx) => {
 });
 
 route('POST', '/api/destinations', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner (yogi) yang bisa menambah Page / Channel baru' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa menambah Page / Channel baru' });
   const body = await readBody(req);
   try {
     const dest = createDestination(body, ctx.user);
@@ -473,7 +478,7 @@ route('POST', '/api/destinations', async (req, res, ctx) => {
 });
 
 route('PATCH', '/api/destinations/:id', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner (yogi) yang bisa mengubah Page / Channel' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa mengubah Page / Channel' });
   const body = await readBody(req);
   try {
     const dest = updateDestination(ctx.params.id, body);
@@ -502,6 +507,7 @@ route('GET', '/api/agents', (req, res) => {
       display_name: prof.display_name || u,
       role: prof.role || 'agent',
       description: prof.description || '',
+      full_access: !!prof.full_access,
       can_approve: !!prof.can_approve,
       allow_self_approve: !!prof.allow_self_approve,
       disabled: !!(USERS[u] && USERS[u].disabled),
@@ -546,14 +552,15 @@ route('GET', '/api/agents/:username/detail', (req, res, ctx) => {
       display_name: prof.display_name || uname,
       role: prof.role || 'agent',
       description: prof.description || '',
+      full_access: !!prof.full_access,
       can_approve: !!prof.can_approve,
       allow_self_approve: !!prof.allow_self_approve,
       disabled: !!(USERS[uname] && USERS[uname].disabled),
       online: !!(LAST_SEEN[uname] && now - LAST_SEEN[uname] < 5 * 60 * 1000),
       last_seen: LAST_SEEN[uname] || null,
       has_token: tokenMeta.has_token,
-      token_preview: ctx.user === 'yogi' ? tokenMeta.token_preview : '',
-      webhook_url: ctx.user === 'yogi' ? getAgentWebhookUrl(uname) : '',
+      token_preview: hasFullAccess(ctx.user) ? tokenMeta.token_preview : '',
+      webhook_url: hasFullAccess(ctx.user) ? getAgentWebhookUrl(uname) : '',
     },
     destinations: ownedDests,
     stats: {
@@ -578,7 +585,7 @@ route('GET', '/api/agents/:username/detail', (req, res, ctx) => {
 });
 
 route('POST', '/api/agents', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner (yogi) yang bisa menambah agen baru' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa menambah agen baru' });
   const body = await readBody(req);
   try {
     const uname = createUserAccount(body.username, body.password);
@@ -586,6 +593,7 @@ route('POST', '/api/agents', async (req, res, ctx) => {
       display_name: body.display_name || uname,
       role: body.role || 'agent',
       description: body.description || '',
+      full_access: ctx.user === 'yogi' ? !!body.full_access : false,
       can_approve: !!body.can_approve,
       allow_self_approve: !!body.allow_self_approve,
     });
@@ -601,15 +609,19 @@ route('POST', '/api/agents', async (req, res, ctx) => {
 });
 
 route('PATCH', '/api/agents/:username', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner (yogi) yang bisa mengubah agen' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa mengubah agen' });
   const uname = String(ctx.params.username || '').toLowerCase();
   if (!USERS[uname]) return sendJson(res, 404, { error: 'agen tidak ditemukan' });
+  if (uname === 'yogi' && ctx.user !== 'yogi') {
+    return sendJson(res, 403, { error: 'akun owner utama (yogi) hanya bisa diubah oleh yogi sendiri' });
+  }
   const body = await readBody(req);
   try {
     const prof = saveAgentProfile(uname, {
       display_name: body.display_name,
       role: body.role,
       description: body.description,
+      full_access: (ctx.user === 'yogi' && typeof body.full_access === 'boolean') ? body.full_access : undefined,
       can_approve: typeof body.can_approve === 'boolean' ? body.can_approve : undefined,
       allow_self_approve: typeof body.allow_self_approve === 'boolean' ? body.allow_self_approve : undefined,
     });
@@ -692,7 +704,7 @@ route('GET', '/api/destinations/rules', (req, res) => {
 });
 
 route('PUT', '/api/destinations/:target/rules', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner yang bisa mengubah rule destinasi' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa mengubah rule destinasi' });
   const target = ctx.params.target;
   if (!isValidDestination(target)) return sendJson(res, 400, { error: 'destinasi tidak dikenal' });
   const body = await readBody(req);
@@ -950,8 +962,8 @@ route('POST', '/api/jobs/:id/post', async (req, res, ctx) => {
   if (!job) return sendJson(res, 404, { error: 'job tidak ditemukan' });
   if (job.status === 'posting' || EXECUTING.has(job.id)) return sendJson(res, 409, { error: 'job sedang diposting' });
   if (job.status === 'posted') return sendJson(res, 409, { error: 'job sudah terposting', job });
-  if (job.status === 'pending_approval' && ctx.user !== 'yogi') {
-    return sendJson(res, 403, { error: 'job masih menunggu persetujuan owner' });
+  if (job.status === 'pending_approval' && !hasFullAccess(ctx.user)) {
+    return sendJson(res, 403, { error: 'job masih menunggu persetujuan owner / agen full akses' });
   }
   const body = await readBody(req);
   const forceLive = body.live === true || (job.status === 'dry_run_ok' && body.live !== false);
@@ -1142,7 +1154,7 @@ route('GET', '/api/analytics/yt-auth-url', (req, res, ctx) => {
 });
 
 route('POST', '/api/analytics/yt-auth-code', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner yang bisa memperbarui token YouTube' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa memperbarui token YouTube' });
   const body = await readBody(req);
   const channel = body.channel || 'yt-moodbyte';
   const code = String(body.code || '').trim();
@@ -1206,7 +1218,7 @@ route('GET', '/api/settings/telegram', (req, res) => {
 });
 
 route('POST', '/api/settings/telegram', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner yang bisa mengatur Telegram' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa mengatur Telegram' });
   const body = await readBody(req);
   if (body.bot_token != null && String(body.bot_token).trim()) {
     updateEnvKey('TELEGRAM_BOT_TOKEN', String(body.bot_token).trim());
@@ -1219,7 +1231,7 @@ route('POST', '/api/settings/telegram', async (req, res, ctx) => {
 });
 
 route('POST', '/api/settings/telegram/test', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner yang bisa tes Telegram' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa tes Telegram' });
   const r = await sendTelegram('✅ [KontenHub] Tes notifikasi Telegram berhasil! (' + new Date().toLocaleString('id-ID') + ')');
   sendJson(res, r.ok ? 200 : 400, r);
 });
@@ -1233,7 +1245,7 @@ route('GET', '/api/settings/ai', async (req, res, ctx) => {
 });
 
 route('POST', '/api/settings/ai', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner yang bisa mengubah model AI' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa mengubah model AI' });
   const body = await readBody(req);
   if (body.primary != null && String(body.primary).trim()) {
     updateEnvKey('AI_MODEL', String(body.primary).trim());
@@ -1453,7 +1465,7 @@ route('GET', '/api/settings/ai-schedule', (req, res) => {
 });
 
 route('POST', '/api/settings/ai-schedule', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner (yogi) yang bisa mengubah jadwal briefing AI' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa mengubah jadwal briefing AI' });
   const body = await readBody(req);
   const next = saveAiScheduleConfig({
     morning_brief_enabled: typeof body.morning_brief_enabled === 'boolean' ? body.morning_brief_enabled : undefined,
@@ -1628,7 +1640,7 @@ route('GET', '/api/discussions', (req, res, ctx) => {
 });
 
 route('POST', '/api/discussions/channels', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner (yogi) yang bisa menambah channel diskusi' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa menambah channel diskusi' });
   const body = await readBody(req);
   try {
     const out = addDiscussionChannel(body.channel || body.name);
@@ -1680,8 +1692,8 @@ route('POST', '/api/discussions/:channel/read', (req, res, ctx) => {
 route('DELETE', '/api/discussions/:id', (req, res, ctx) => {
   const post = getDiscussion(ctx.params.id);
   if (!post) return sendJson(res, 404, { error: 'diskusi tidak ditemukan' });
-  if (post.author !== ctx.user && ctx.user !== 'yogi') {
-    return sendJson(res, 403, { error: 'hanya penulis atau owner yang bisa menghapus' });
+  if (post.author !== ctx.user && !hasFullAccess(ctx.user)) {
+    return sendJson(res, 403, { error: 'hanya penulis atau owner / agen full akses yang bisa menghapus' });
   }
   deleteDiscussionFile(post.id);
   sendJson(res, 200, { ok: true, deleted: post.id });
@@ -1727,7 +1739,7 @@ route('GET', '/api/office/knowledge', (req, res) => {
 });
 
 route('POST', '/api/office/knowledge', async (req, res, ctx) => {
-  if (ctx.user !== 'yogi') return sendJson(res, 403, { error: 'hanya owner yang bisa ubah shared knowledge' });
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa ubah shared knowledge' });
   const body = await readBody(req);
   const k = readKnowledge();
   if (body.brand != null) k.brand = String(body.brand);
@@ -1805,7 +1817,7 @@ route('POST', '/api/office/messages/:id/read', (req, res, ctx) => {
 route('DELETE', '/api/office/messages/:id', (req, res, ctx) => {
   const m = getMessage(ctx.params.id);
   if (!m) return sendJson(res, 404, { error: 'pesan tidak ditemukan' });
-  if (m.to !== ctx.user && m.from !== ctx.user && ctx.user !== 'yogi') {
+  if (m.to !== ctx.user && m.from !== ctx.user && !hasFullAccess(ctx.user)) {
     return sendJson(res, 403, { error: 'tidak punya izin hapus pesan ini' });
   }
   deleteMessageFile(m.id);
@@ -1903,8 +1915,8 @@ route('POST', '/api/office/tasks/:id/review', async (req, res, ctx) => {
   const t = getTask(ctx.params.id);
   if (!t) return sendJson(res, 404, { error: 'task tidak ditemukan' });
   if (t.status !== 'submitted') return sendJson(res, 409, { error: 'task belum di-submit (status: ' + t.status + ')' });
-  if (ctx.user !== 'yogi' && ctx.user !== t.created_by) {
-    return sendJson(res, 403, { error: 'hanya pembuat task / owner yang bisa review' });
+  if (!hasFullAccess(ctx.user) && ctx.user !== t.created_by) {
+    return sendJson(res, 403, { error: 'hanya pembuat task / owner / agen full akses yang bisa review' });
   }
   const body = await readBody(req);
   const dec = String(body.decision || '');
@@ -1933,8 +1945,8 @@ route('POST', '/api/office/tasks/:id/cancel', async (req, res, ctx) => {
   const t = getTask(ctx.params.id);
   if (!t) return sendJson(res, 404, { error: 'task tidak ditemukan' });
   if (t.status === 'completed' || t.status === 'cancelled') return sendJson(res, 409, { error: 'task sudah ' + t.status });
-  if (ctx.user !== 'yogi' && ctx.user !== t.created_by) {
-    return sendJson(res, 403, { error: 'hanya pembuat task / owner yang bisa cancel' });
+  if (!hasFullAccess(ctx.user) && ctx.user !== t.created_by) {
+    return sendJson(res, 403, { error: 'hanya pembuat task / owner / agen full akses yang bisa cancel' });
   }
   const body = await readBody(req);
   t.status = 'cancelled';

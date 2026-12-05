@@ -1178,3 +1178,72 @@ test('15. Delegated Approval (Self-Approve toggle), AI Schedule, Content Bank, M
     mockAi.close();
   }
 });
+
+test('16. Full Access Admin Control for Delegated Agent + Anti-Lockout Owner Guard', async () => {
+  const yCookie = (await loginAs('yogi', 'yogi-pass')).cookie;
+  const jCookie = (await loginAs('jkowi', 'jkowi-pass')).cookie;
+
+  // Sebelum full_access aktif -> jkowi ditolak 403 di endpoint admin/pengaturan
+  assert.equal((await req('/api/settings/ai-schedule', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ morning_brief_time: '08:00' }),
+  })).status, 403);
+  assert.equal((await req('/api/settings/agents', { cookie: jCookie })).status, 403);
+  assert.equal((await req('/api/discussions/channels', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: 'admin-jkowi' }),
+  })).status, 403);
+
+  // Owner (yogi) beri full_access=true ke jkowi
+  const grant = await req('/api/agents/jkowi', {
+    method: 'PATCH', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ full_access: true }),
+  });
+  assert.equal(grant.status, 200);
+  assert.equal(grant.json.agent.full_access, true);
+  assert.equal(grant.json.agent.can_approve, true);
+  assert.equal(grant.json.agent.allow_self_approve, true);
+
+  const jMe = await req('/api/auth/me', { cookie: jCookie });
+  assert.equal(jMe.json.full_access, true);
+
+  // Sekarang jkowi bisa kontrol SEMUA pengaturan & operasional KontenHub
+  assert.equal((await req('/api/settings/ai-schedule', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ morning_brief_time: '08:00' }),
+  })).status, 200);
+  assert.equal((await req('/api/settings/ai', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ primary: 'agy/gemini-3.5-flash-lite', fallback: 'auto/gemini' }),
+  })).status, 200);
+  assert.equal((await req('/api/office/knowledge', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rules: ['Aturan diperbarui oleh agen full akses'] }),
+  })).status, 200);
+  assert.equal((await req('/api/discussions/channels', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: 'admin-jkowi' }),
+  })).status, 201);
+  assert.equal((await req('/api/settings/agents', { cookie: jCookie })).status, 200);
+  assert.equal((await req('/api/settings/agents/vigay/token', { method: 'POST', cookie: jCookie })).status, 200);
+  assert.equal((await req('/api/destinations/fb-moodbyte', {
+    method: 'PATCH', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ notes: 'Diperbarui oleh jkowi full akses' }),
+  })).status, 200);
+
+  // Anti-Lockout Guard: agen full_access tetap TIDAK boleh mengubah/disable/rotasi token akun owner utama (yogi)
+  assert.equal((await req('/api/agents/yogi', {
+    method: 'PATCH', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ disabled: true }),
+  })).status, 403);
+  assert.equal((await req('/api/settings/agents/yogi/token', { method: 'POST', cookie: jCookie })).status, 403);
+
+  // Owner cabut kembali full_access -> jkowi kembali 403 pada pengaturan admin
+  const revoke = await req('/api/agents/jkowi', {
+    method: 'PATCH', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ full_access: false, can_approve: true, allow_self_approve: false }),
+  });
+  assert.equal(revoke.status, 200);
+  assert.equal(revoke.json.agent.full_access, false);
+  assert.equal((await req('/api/settings/agents', { cookie: jCookie })).status, 403);
+});

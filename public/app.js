@@ -1,7 +1,17 @@
 'use strict';
 
 var meUser = null;
-var mePerms = { can_approve: false, allow_self_approve: false };
+var mePerms = { full_access: false, can_approve: false, allow_self_approve: false };
+function isAdminMe() { return meUser === 'yogi' || !!mePerms.full_access; }
+function onFullAccessToggle(prefix) {
+  var fa = document.getElementById(prefix + '-full-access');
+  var ca = document.getElementById(prefix + '-can-approve');
+  var sa = document.getElementById(prefix + '-self-approve');
+  if (fa && fa.checked) {
+    if (ca) ca.checked = true;
+    if (sa) sa.checked = true;
+  }
+}
 var videos = [], jobs = [], tasksCache = [], thumbnails = [], health = null;
 var destinationsCache = [], agentsCache = [], channelsCache = ['umum', 'moodbyte', 'askhila'];
 var contentBankCache = [];
@@ -28,7 +38,7 @@ window.addEventListener('error', function (ev) {
 function showLoginScreen(msg) {
   hideBoot();
   meUser = null;
-  mePerms = { can_approve: false, allow_self_approve: false };
+  mePerms = { full_access: false, can_approve: false, allow_self_approve: false };
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   document.body.classList.add('logged-out');
   document.getElementById('appView').classList.add('hidden');
@@ -250,7 +260,7 @@ function renderChannelBar(byCh) {
       '</button>';
   }).join('');
   var addBtn = document.getElementById('btnAddChannel');
-  if (addBtn) addBtn.classList.toggle('hidden', meUser !== 'yogi');
+  if (addBtn) addBtn.classList.toggle('hidden', !isAdminMe());
 }
 
 function pollNotifications() {
@@ -349,7 +359,7 @@ function loadDiscussions(ch, markRead, silent) {
           var icon = p.ref.type === 'video' ? '🎬' : (p.ref.type === 'job' ? '📋' : '✅');
           refHtml = '<div><button type="button" class="ref-chip" data-act="openRef" data-ref-type="' + esc(p.ref.type) + '" data-ref-id="' + esc(p.ref.id) + '">' + icon + ' ' + esc(p.ref.label || p.ref.id) + ' ↗</button></div>';
         }
-        var canDel = (p.author === meUser || meUser === 'yogi');
+        var canDel = (p.author === meUser || isAdminMe());
         var timeStr = new Date(p.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
         var dateStr = new Date(p.created_at).toLocaleDateString('id-ID', { day: '2-digit', month: 'short' });
         var snippet = String(p.text || '').replace(/\s+/g, ' ').slice(0, 60);
@@ -923,7 +933,7 @@ function login() {
   }).then(function (d) {
     if (d.ok) {
       meUser = d.user;
-      mePerms = { can_approve: !!d.can_approve, allow_self_approve: !!d.allow_self_approve };
+      mePerms = { full_access: !!d.full_access, can_approve: !!d.can_approve, allow_self_approve: !!d.allow_self_approve };
       document.getElementById('lmsg').textContent = '';
       enterApp();
     } else {
@@ -1400,7 +1410,7 @@ function renderJobs() {
       if (j.retry_after) res += '<div class="muted" style="font-size:12px">Auto-retry #' + (j.retry_count || 1) + ' jam ' + esc(new Date(j.retry_after).toLocaleTimeString('id-ID')) + '</div>';
 
       var act = '<div class="row">';
-      var canApproveThis = meUser === 'yogi' || (mePerms.can_approve && (mePerms.allow_self_approve || j.created_by !== meUser));
+      var canApproveThis = isAdminMe() || (mePerms.can_approve && (mePerms.allow_self_approve || j.created_by !== meUser));
       if (j.status === 'pending_approval' && canApproveThis) {
         act += '<button class="success" data-act="approveJob" data-id="' + esc(j.id) + '">✓ Setujui</button>';
         act += '<button class="ghost" data-act="reviseJob" data-id="' + esc(j.id) + '">Revisi</button>';
@@ -1798,7 +1808,7 @@ function loadDestinations() {
     destinationsCache = d.destinations || [];
     syncDynamicDropdowns();
     var addBtn = document.getElementById('btnShowAddDest');
-    if (addBtn) addBtn.classList.toggle('hidden', meUser !== 'yogi');
+    if (addBtn) addBtn.classList.toggle('hidden', !isAdminMe());
     var grid = document.getElementById('destCardsGrid');
     if (!grid) return;
     if (!destinationsCache.length) { grid.innerHTML = '<p class="muted">Belum ada channel / page.</p>'; return; }
@@ -1903,7 +1913,7 @@ function openDestDetail(destId) {
     var qJobs = d.queue_jobs || [];
     var pJobs = d.published_jobs || [];
     var slots = (d.next_slots && d.next_slots.slots) || [];
-    var isOwner = meUser === 'yogi';
+    var isOwner = isAdminMe();
     var ownerOpts = agentsCache.map(function (a) {
       return '<option value="' + esc(a.username) + '"' + (a.username === c.owner_agent ? ' selected' : '') + '>' + esc(a.username) + '</option>';
     }).join('');
@@ -2058,19 +2068,23 @@ function loadAgents() {
     agentsCache = d.agents || [];
     var meObj = agentsCache.find(function (x) { return x.username === meUser; });
     if (meObj) {
-      mePerms = { can_approve: !!meObj.can_approve, allow_self_approve: !!meObj.allow_self_approve };
+      mePerms = { full_access: !!meObj.full_access, can_approve: !!meObj.can_approve, allow_self_approve: !!meObj.allow_self_approve };
     }
     syncDynamicDropdowns();
     var addBtn = document.getElementById('btnShowAddAgent');
-    if (addBtn) addBtn.classList.toggle('hidden', meUser !== 'yogi');
+    if (addBtn) addBtn.classList.toggle('hidden', !isAdminMe());
+    var faWrap = document.getElementById('na-full-access');
+    if (faWrap && faWrap.parentElement) faWrap.parentElement.classList.toggle('hidden', meUser !== 'yogi');
     var grid = document.getElementById('agentCardsGrid');
     if (!grid) return;
     grid.innerHTML = agentsCache.map(function (a) {
       var st = a.stats || {};
       var destPills = (a.destinations || []).map(function (x) { return '<span class="badge">' + esc(x.id) + '</span>'; }).join(' ') || '<span class="muted">belum ada channel</span>';
-      var permBadge = a.can_approve
-        ? (a.allow_self_approve ? '<span class="badge b-posted">⚡ Full Approver</span>' : '<span class="badge b-queued">✓ Approver</span>')
-        : '';
+      var permBadge = a.full_access
+        ? '<span class="badge b-posted">👑 Full Akses</span>'
+        : (a.can_approve
+          ? (a.allow_self_approve ? '<span class="badge b-posted">⚡ Full Approver</span>' : '<span class="badge b-queued">✓ Approver</span>')
+          : '');
       return '<div class="entity-card' + (a.disabled ? ' inactive' : '') + '" data-act="openAgentDetail" data-agent="' + esc(a.username) + '">' +
         '<div class="entity-title"><span><span class="dot' + (a.online ? ' on' : '') + '" style="margin-right:6px"></span>' + esc(a.display_name) + '</span><span class="row" style="gap:4px"><span class="badge">' + esc(a.role) + '</span>' + permBadge + '</span></div>' +
         '<div class="muted" style="font-size:12px"><code>@' + esc(a.username) + '</code> · ' + (a.online ? '<span class="ok">online</span>' : esc(fmtAgo(a.last_seen))) + (a.disabled ? ' · <b class="bad">NONAKTIF</b>' : '') + '</div>' +
@@ -2104,6 +2118,7 @@ function submitNewAgent() {
       role: document.getElementById('na-role').value,
       password: document.getElementById('na-pass').value,
       description: document.getElementById('na-desc').value,
+      full_access: !!(document.getElementById('na-full-access') && document.getElementById('na-full-access').checked),
       can_approve: !!(document.getElementById('na-can-approve') && document.getElementById('na-can-approve').checked),
       allow_self_approve: !!(document.getElementById('na-self-approve') && document.getElementById('na-self-approve').checked),
       generate_token: document.getElementById('na-gen-tok').checked,
@@ -2115,6 +2130,7 @@ function submitNewAgent() {
       document.getElementById('na-name').value = '';
       document.getElementById('na-pass').value = '';
       document.getElementById('na-desc').value = '';
+      var fa = document.getElementById('na-full-access'); if (fa) fa.checked = false;
       var ca = document.getElementById('na-can-approve'); if (ca) ca.checked = false;
       var sa = document.getElementById('na-self-approve'); if (sa) sa.checked = false;
       toggleAddAgentForm(false);
@@ -2148,11 +2164,13 @@ function openAgentDetail(username) {
     var a = d.agent;
     var st = d.stats || {};
     var dests = d.destinations || [];
-    var isOwner = meUser === 'yogi';
+    var isOwner = isAdminMe() && (a.username !== 'yogi' || meUser === 'yogi');
 
-    var permTag = a.can_approve
-      ? (a.allow_self_approve ? '<span class="badge b-posted">⚡ Full Approver</span>' : '<span class="badge b-queued">✓ Approver Konten</span>')
-      : '<span class="badge b-draft">Kontributor</span>';
+    var permTag = a.full_access
+      ? '<span class="badge b-posted">👑 Full Akses KontenHub</span>'
+      : (a.can_approve
+        ? (a.allow_self_approve ? '<span class="badge b-posted">⚡ Full Approver</span>' : '<span class="badge b-queued">✓ Approver Konten</span>')
+        : '<span class="badge b-draft">Kontributor</span>');
 
     var h = '<div class="card">' +
       '<div class="row" style="justify-content:space-between;margin-bottom:8px">' +
@@ -2186,10 +2204,14 @@ function openAgentDetail(username) {
         '<div style="flex:1"><label>Peran (Role)</label><input id="ad-role" value="' + esc(a.role) + '"></div></div>' +
         '<label>Keterangan Tugas</label><input id="ad-desc" value="' + esc(a.description || '') + '">' +
         (a.username !== 'yogi'
-          ? '<div class="row" style="margin:8px 0;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--bg)">' +
+          ? '<div style="margin:8px 0;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg)">' +
+            (meUser === 'yogi'
+              ? '<label style="display:block;margin:0 0 6px;font-weight:700"><input type="checkbox" id="ad-full-access"' + (a.full_access ? ' checked' : '') + ' style="width:auto" onchange="onFullAccessToggle(\'ad\')"> 👑 Full Akses Kontrol Penuh KontenHub (Pengaturan, Channel/Page, OAuth, Telegram, Agen, Token, Approval Penuh)</label>'
+              : (a.full_access ? '<div class="ok" style="margin-bottom:6px;font-weight:700">👑 Agen ini memiliki Full Akses Kontrol Penuh</div>' : '')) +
+            '<div class="row">' +
             '<label style="margin:0"><input type="checkbox" id="ad-can-approve"' + (a.can_approve ? ' checked' : '') + ' style="width:auto"> ✅ Boleh Review, Revisi &amp; Approve Konten (sebelum publish)</label>' +
-            '<label style="margin:0"><input type="checkbox" id="ad-self-approve"' + (a.allow_self_approve ? ' checked' : '') + ' style="width:auto"> ⚡ Boleh Self-Approve (Full Approval — termasuk konten buatan sendiri)</label>' +
-            '</div>'
+            '<label style="margin:0"><input type="checkbox" id="ad-self-approve"' + (a.allow_self_approve ? ' checked' : '') + ' style="width:auto"> ⚡ Boleh Self-Approve (termasuk konten buatan sendiri)</label>' +
+            '</div></div>'
           : '') +
         '<div class="row"><div style="flex:1"><label>Reset Password (kosongkan jika tetap)</label><input id="ad-pass" type="password" placeholder="password baru…"></div>' +
         (a.username !== 'yogi' ? '<div style="width:160px"><label style="display:block;margin-top:18px"><input type="checkbox" id="ad-dis"' + (a.disabled ? ' checked' : '') + ' style="width:auto"> Nonaktifkan Akun</label></div>' : '') + '</div>' +
@@ -2216,6 +2238,8 @@ function saveAgentDetail(username) {
   if (passEl && passEl.value.trim()) payload.password = passEl.value.trim();
   var disEl = document.getElementById('ad-dis');
   if (disEl) payload.disabled = disEl.checked;
+  var faEl = document.getElementById('ad-full-access');
+  if (faEl) payload.full_access = faEl.checked;
   var caEl = document.getElementById('ad-can-approve');
   if (caEl) payload.can_approve = caEl.checked;
   var saEl = document.getElementById('ad-self-approve');
@@ -2233,8 +2257,8 @@ function saveAgentDetail(username) {
 function loadAgentSettings() {
   var box = document.getElementById('agentSettingsList');
   if (!box) return;
-  if (meUser !== 'yogi') {
-    box.innerHTML = '<p class="muted">Hanya owner (<b>yogi</b>) yang dapat mengelola token &amp; webhook agen.</p>';
+  if (!isAdminMe()) {
+    box.innerHTML = '<p class="muted">Hanya owner (<b>yogi</b>) atau agen <b>👑 Full Akses</b> yang dapat mengelola token &amp; webhook agen.</p>';
     return;
   }
   api('/api/settings/agents').then(function (d) {
@@ -2710,7 +2734,7 @@ api('/api/auth/me').then(function (d) {
   hideBoot();
   if (d.user) {
     meUser = d.user;
-    mePerms = { can_approve: !!d.can_approve, allow_self_approve: !!d.allow_self_approve };
+    mePerms = { full_access: !!d.full_access, can_approve: !!d.can_approve, allow_self_approve: !!d.allow_self_approve };
     enterApp();
   }
   else { document.getElementById('loginView').classList.remove('hidden'); }

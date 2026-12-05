@@ -542,9 +542,12 @@
                   <div style="flex:1"><label>Password Login</label><input id="na-pass" type="password" placeholder="minimal 4 karakter"></div>
                 </div>
                 <label>Keterangan Tugas Agen</label><input id="na-desc" placeholder="cth: Membaca analitik & QC video sebelum tayang">
-                <div class="row" style="margin:6px 0">
-                  <label style="margin:0"><input type="checkbox" id="na-can-approve" style="width:auto"> ✅ Boleh Review &amp; Approve Konten (sebelum publish)</label>
-                  <label style="margin:0"><input type="checkbox" id="na-self-approve" style="width:auto"> ⚡ Boleh Self-Approve (Full Approval termasuk konten sendiri)</label>
+                <div style="margin:8px 0;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg)">
+                  <label style="display:block;margin:0 0 6px;font-weight:700"><input type="checkbox" id="na-full-access" style="width:auto" onchange="onFullAccessToggle('na')"> 👑 Full Akses Kontrol Penuh KontenHub (Pengaturan, Channel/Page, OAuth, Telegram, Agen, Token, Approval Penuh)</label>
+                  <div class="row">
+                    <label style="margin:0"><input type="checkbox" id="na-can-approve" style="width:auto"> ✅ Boleh Review &amp; Approve Konten (sebelum publish)</label>
+                    <label style="margin:0"><input type="checkbox" id="na-self-approve" style="width:auto"> ⚡ Boleh Self-Approve (termasuk konten sendiri)</label>
+                  </div>
                 </div>
                 <label style="display:block;margin:6px 0"><input type="checkbox" id="na-gen-tok" checked style="width:auto"> Langsung buatkan Bearer Token API</label>
                 <div class="row">
@@ -674,7 +677,7 @@
           </div>
           <datalist id="omniModelList"></datalist>
           <div class="row">
-            <button class="primary" onclick="saveAiModelSettings()">Simpan (owner)</button>
+            <button class="primary" onclick="saveAiModelSettings()">Simpan (owner / full akses)</button>
             <button class="ghost" onclick="loadAiModelSettings(true)">↻ Muat Katalog Model OmniRoute</button>
             <span id="aiModelMsg" class="muted"></span>
           </div>
@@ -693,14 +696,14 @@
           </div>
           <p class="muted" id="ais-last" style="margin:4px 0 8px">Status: memuat…</p>
           <div class="row">
-            <button class="primary" onclick="saveAiScheduleSettings()">💾 Simpan Jadwal Briefing (owner)</button>
+            <button class="primary" onclick="saveAiScheduleSettings()">💾 Simpan Jadwal Briefing (owner / full akses)</button>
             <button class="ghost" onclick="runMorningBriefNow('ais-msg')">☀️ Jalankan Briefing &amp; Riset Sekarang</button>
             <span id="ais-msg" class="muted"></span>
           </div>
         </div>
         <div class="card">
           <h2>Integrasi Agen Muse (Token API &amp; Webhook)</h2>
-          <p class="muted">Khusus owner (<code>yogi</code>). Buat Bearer Token permanen agar agen Muse (<b>jkowi</b> / <b>vigay</b>) bisa akses <code>GET /api/agent/inbox</code> tanpa cookie, dan pasang URL webhook opsional untuk trigger instan saat ada @mention, DM, atau tugas baru.</p>
+          <p class="muted">Khusus owner (<code>yogi</code>) &amp; agen <b>👑 Full Akses</b>. Buat Bearer Token permanen agar agen bisa akses <code>GET /api/agent/inbox</code> tanpa cookie, dan pasang URL webhook opsional untuk trigger instan saat ada @mention, DM, atau tugas baru.</p>
           <div id="agentTokenBanner"></div>
           <div id="agentSettingsList" class="muted">memuat…</div>
         </div>
@@ -712,7 +715,7 @@
             <div style="flex:1"><label>Chat ID (grup atau pribadi)</label><input id="tg-chat" placeholder="cth: -100123456789"></div>
           </div>
           <div class="row">
-            <button class="primary" onclick="saveTelegram()">Simpan (owner)</button>
+            <button class="primary" onclick="saveTelegram()">Simpan (owner / full akses)</button>
             <button class="ghost" onclick="testTelegram()">🔔 Kirim Tes</button>
             <span id="tgMsg" class="muted"></span>
           </div>
@@ -753,7 +756,7 @@
           <label>Template Caption</label><textarea id="dr-tpl" rows="2"></textarea>
           <label>Catatan Destinasi</label><input id="dr-notes">
           <div class="row">
-            <button class="primary" onclick="saveDestRule()">Simpan Rule Destinasi (owner)</button>
+            <button class="primary" onclick="saveDestRule()">Simpan Rule Destinasi (owner / full akses)</button>
             <span id="dr-msg" class="muted"></span>
           </div>
         </div>
@@ -761,7 +764,7 @@
           <h2>Shared Knowledge (Brand &amp; Aturan Umum)</h2>
           <label>Brand / konteks</label><textarea id="k-brand" rows="3"></textarea>
           <label>Aturan umum (satu per baris)</label><textarea id="k-rules" rows="4"></textarea>
-          <button class="primary" onclick="saveKnowledge()">Simpan (owner saja)</button> <span id="kmsg" class="muted"></span>
+          <button class="primary" onclick="saveKnowledge()">Simpan (owner / full akses)</button> <span id="kmsg" class="muted"></span>
         </div>
         <div class="card">
           <h2>Aturan Main</h2>

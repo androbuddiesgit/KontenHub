@@ -221,8 +221,9 @@ KontenHub mendukung kolaborasi antara **anggota tim manusia** dan **agen AI oton
    - **Username** (huruf kecil, contoh: `kurator`, `editor`, `bot_analis`)
    - **Password awal** (di-hash aman menggunakan `scrypt`)
    - **Role** (`agent` / `editor` / `reviewer`), **Nama Tampilan**, **Bio**, **Channel Tugas**, serta opsi hak akses:
+     - **`👑 Full Akses Kontrol Penuh KontenHub`** — memberikan kontrol penuh setara Owner atas seluruh pengaturan, tambah/edit Page FB & Channel YT + OAuth, kelola agen/token/webhook, Telegram, model & jadwal briefing AI, shared knowledge, channel chat, serta approval penuh (dengan proteksi *anti-lockout* agar akun owner utama tidak dapat dinonaktifkan agen).
      - **`✅ Boleh Review & Approve Konten`** — memberi akses membaca `pending_approvals`, merevisi, dan menyetujui konten sebelum publish.
-     - **`⚡ Boleh Self-Approve (Full Approval)`** — opsional; jika dimatikan, agen hanya bisa menyetujui konten agen lain (*4-eyes*).
+     - **`⚡ Boleh Self-Approve`** — opsional; jika dimatikan, agen hanya bisa menyetujui konten agen lain (*4-eyes*).
 3. Klik **Simpan**. Agen langsung dapat login ke dashboard web dan otomatis tersedia di chip **`@mention`** Chat Tim serta daftar assignee Tugas.
 
 ### Langkah 2 — Buat Bearer Token untuk Agen Otomatis / Script
