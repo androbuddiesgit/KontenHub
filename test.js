@@ -270,8 +270,9 @@ test('6. Multi-target posting, Edit Job & Draft/Approval workflow', async () => 
   assert.equal(sub.status, 200);
   assert.equal(sub.json.job.status, 'pending_approval');
 
-  // Non-owner tidak bisa approve atau posting job pending_approval
-  assert.equal((await req('/api/jobs/' + fbJobId + '/approve', { method: 'POST', cookie: jCookie })).status, 403);
+  // Akun selain yogi/jkowi (mis. vigay) tidak bisa approve job Facebook; non-admin tidak bisa langsung post pending_approval
+  const { cookie: vCookie } = await loginAs('vigay', 'vigay-pass');
+  assert.equal((await req('/api/jobs/' + fbJobId + '/approve', { method: 'POST', cookie: vCookie })).status, 403);
   assert.equal((await req('/api/jobs/' + fbJobId + '/post', { method: 'POST', cookie: jCookie })).status, 403);
 
   // Worker tidak memproses pending_approval maupun draft
@@ -1032,13 +1033,13 @@ test('15. Delegated Approval (Self-Approve toggle), AI Schedule, Content Bank, M
   assert.equal(jApp.json.job.approved_by, 'jkowi');
   await req('/api/jobs/' + vJobId, { method: 'DELETE', cookie: yCookie });
 
-  // 2) Self-approve toggle di menu Tim & Agen
+  // 2) Self-approve toggle di menu Tim & Agen (diuji pada target YouTube)
   const jOwnJob = await req('/api/queue', {
     method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
-      target: 'fb-moodbyte',
-      title: 'Jkowi Own Job Self-Approve Test',
+      target: 'yt-moodbyte',
+      title: 'Jkowi Own YT Job Self-Approve Test',
       initial_status: 'pending_approval',
     }),
   });
@@ -1098,8 +1099,8 @@ test('15. Delegated Approval (Self-Approve toggle), AI Schedule, Content Bank, M
       } else if (sys.includes('Riset Konten')) {
         content = JSON.stringify({
           ideas: [
-            { target: 'fb-moodbyte', title: 'Never Give Up at the Last Jump', hook: 'ONE MORE JUMP', angle: 'Cerita karakter jatuh 3x sebelum berhasil.', why_trending: 'Tema resilience sedang ramai di Reels.', source_trend: 'Motivasi US' },
-            { target: 'yt-askhila', title: 'Koplo Persib Malam Minggu Penuh Semangat', hook: 'MAUNG BANDUNG!', angle: 'Lagu koplo hype jelang laga.', why_trending: 'Antusiasme Bobotoh tinggi.', source_trend: 'Tren ID' },
+            { target: 'fb-moodbyte', title: 'Never Give Up at the Last Jump', hook: 'ONE MORE JUMP', angle: 'Cerita karakter platformer retro jatuh 3x sebelum berhasil melompat tebing terakhir tanpa dialog.', why_trending: 'Tema resilience sedang ramai di Google Trends US.', source_name: 'Google Trends US: Marathon', source_url: 'https://trends.google.com/trending/rss?geo=US', research_date: '2026-12-07', data_date: '2026-12-07' },
+            { target: 'yt-askhila', title: 'Analisis Lini Tengah Persib Bandung Jelang Laga Berikutnya', hook: 'MAUNG BANDUNG SOLID', angle: 'Bedah pola transisi bertahan ke menyerang lini tengah Persib Bandung dengan animasi maskot blob.', why_trending: 'Kemenangan tandang Persib 3-1 ramai dibahas Bobotoh.', source_name: 'detikSport', source_url: 'https://sport.detik.com/persib', research_date: '2026-12-07', data_date: '2026-12-07' },
           ],
         });
       } else if (sys.includes('copywriter')) {
@@ -1126,14 +1127,25 @@ test('15. Delegated Approval (Self-Approve toggle), AI Schedule, Content Bank, M
   CFG.OMNIROUTE_API_KEY = 'mock-key';
 
   try {
-    // 4a) Riset Bank Konten -> tersimpan + bisa dijadikan Tugas ke Vigay
+    // 4a) Riset Bank Konten -> tersimpan (idea) -> to-task ditolak 409 sebelum approved -> approve -> to-task 201 (status: task)
     const resCb = await req('/api/content-bank/research', {
       method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ count: 2 }),
+      body: JSON.stringify({ count: 2, persibFacts: null }),
     });
     assert.equal(resCb.status, 200);
     assert.ok(resCb.json.saved.length >= 2);
     const ideaId = resCb.json.saved[0].id;
+
+    // Sebelum approved -> 409
+    assert.equal((await req('/api/content-bank/' + ideaId + '/to-task', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assigned_to: 'vigay' }),
+    })).status, 409);
+
+    // Approve ide dulu -> status approved
+    const appIdea = await req('/api/content-bank/' + ideaId + '/approve', { method: 'POST', cookie: yCookie });
+    assert.equal(appIdea.status, 200);
+    assert.equal(appIdea.json.item.status, 'approved');
 
     const toTask = await req('/api/content-bank/' + ideaId + '/to-task', {
       method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
@@ -1141,7 +1153,7 @@ test('15. Delegated Approval (Self-Approve toggle), AI Schedule, Content Bank, M
     });
     assert.equal(toTask.status, 201);
     assert.equal(toTask.json.task.assigned_to, 'vigay');
-    assert.equal(toTask.json.item.status, 'assigned');
+    assert.equal(toTask.json.item.status, 'task');
 
     // 4b) Morning Brief -> diposting ke #umum sebagai 'ai' & mention @jkowi/@vigay tercatat
     const mb = await req('/api/ai/morning-brief', {
@@ -1246,4 +1258,360 @@ test('16. Full Access Admin Control for Delegated Agent + Anti-Lockout Owner Gua
   assert.equal(revoke.status, 200);
   assert.equal(revoke.json.agent.full_access, false);
   assert.equal((await req('/api/settings/agents', { cookie: jCookie })).status, 403);
+});
+
+test('17. Content Bank Quality Gate (7 Syarat: Cek Fakta Persib, Sumber, Confidence, Brand, Anti-Duplikat, Clickbait)', async () => {
+  const { parseILeagueStandingsHtml } = require('./lib/content-gate');
+  const yCookie = (await loginAs('yogi', 'yogi-pass')).cookie;
+
+  // Unit test parser HTML klasemen I.League
+  const sampleHtml = '<table><tr><td>5</td><td>PERSIB BANDUNG</td><td>12</td><td>7</td><td>1</td><td>4</td><td>20</td><td>12</td><td>8</td><td>22</td><td>W L W W W</td><td>12 Des 2026</td></tr></table>';
+  const parsedSt = parseILeagueStandingsHtml(sampleHtml, 'https://www.ileague.id/table/index/BRI_SUPER_LEAGUE_2026-27');
+  assert.equal(parsedSt.rank, 5);
+  assert.equal(parsedSt.played, 12);
+  assert.equal(parsedSt.points, 22);
+  assert.equal(parsedSt.second_half_start, 18);
+
+  const mockPersibFacts = {
+    data_date: '2026-12-07',
+    standings: parsedSt,
+    news: [{ title: 'Persebaya vs Persib 1-3, Maung Bandung naik ke posisi 5 klasemen', source: 'ANTARA', url: 'https://antaranews.com/persib', date: '2026-12-06' }],
+    available: true,
+  };
+
+  // 1) Fakta salah: klaim "Puncak Klasemen" saat Persib #5 -> ditolak otomatis (422, status=rejected, fact_status=false)
+  const badRank = await req('/api/content-bank', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: 'yt-askhila',
+      title: 'Analisis Taktik Persib Bandung: Menjaga Konsistensi Puncak Klasemen Liga 1',
+      hook: 'MAUNG DI PUNCAK',
+      angle: 'Membahas strategi Persib mempertahankan puncak klasemen sepanjang musim ini.',
+      source_name: 'I.League BRI Super League',
+      source_url: 'https://www.ileague.id/table/index/BRI_SUPER_LEAGUE_2026-27',
+      research_date: '2026-12-07',
+      persibFacts: mockPersibFacts,
+    }),
+  });
+  assert.equal(badRank.status, 422);
+  assert.equal(badRank.json.item.status, 'rejected');
+  assert.equal(badRank.json.item.fact_status, 'false');
+  assert.ok(badRank.json.item.reject_reason.includes('#5'));
+
+  // 2) Fakta salah: klaim "Putaran Kedua" saat Persib baru main 12 laga (< 18) -> ditolak otomatis (422)
+  const badHalf = await req('/api/content-bank', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: 'yt-askhila',
+      title: 'Analisis Taktik Persib: Mengapa Lini Tengah Makin Solid di Putaran Kedua',
+      hook: 'LINI TENGAH SOLID',
+      angle: 'Bedah peran gelandang Persib Bandung yang tampil konsisten di putaran kedua liga.',
+      source_name: 'I.League BRI Super League',
+      research_date: '2026-12-07',
+      persibFacts: mockPersibFacts,
+    }),
+  });
+  assert.equal(badHalf.status, 422);
+  assert.ok(badHalf.json.item.reject_reason.includes('12 laga'));
+
+  // 3) Tema terlarang brand Askhila ("dangdut koplo") & nama kompetisi salah ("AFC Champions League" tanpa "Two") -> 422
+  const badBrand = await req('/api/content-bank', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: 'yt-askhila',
+      title: 'Lagu Dangdut Koplo Persib untuk Semangat Bobotoh',
+      hook: 'KOPLO PERSIB',
+      angle: 'Kumpulan lagu koplo penyemangat jelang pertandingan Persib Bandung di kandang.',
+      source_name: 'detikSport',
+      research_date: '2026-12-07',
+      persibFacts: mockPersibFacts,
+    }),
+  });
+  assert.equal(badBrand.status, 422);
+
+  const badAcl = await req('/api/content-bank', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: 'yt-askhila',
+      title: 'Peluang Persib Bandung Lolos Fase Grup AFC Champions League Musim Ini',
+      hook: 'MISI ASIA PERSIB',
+      angle: 'Analisis peluang Maung Bandung melaju ke babak gugur kompetisi Asia.',
+      source_name: 'ANTARA News',
+      research_date: '2026-12-07',
+      persibFacts: mockPersibFacts,
+    }),
+  });
+  assert.equal(badAcl.status, 422);
+  assert.ok(badAcl.json.item.reject_reason.includes('AFC Champions League Two'));
+
+  // 4) Clickbait generik terlarang ("Bikin Emosi") -> ditolak otomatis (422)
+  const badClickbait = await req('/api/content-bank', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: 'yt-askhila',
+      title: 'Keputusan Wasit Laga Persib yang Bikin Emosi Bobotoh',
+      hook: 'AUTO NANGIS',
+      angle: 'Mengulas kontroversi keputusan wasit pada pertandingan terakhir Persib Bandung.',
+      source_name: 'detikSport',
+      research_date: '2026-12-07',
+      persibFacts: mockPersibFacts,
+    }),
+  });
+  assert.equal(badClickbait.status, 422);
+
+  // 5) Sumber generik ("tren pencarian tinggi") -> confidence rendah & TIDAK bisa langsung jadi task
+  const weakSrc = await req('/api/content-bank', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: 'fb-moodbyte',
+      title: 'Silent Steps Across Broken Bridges',
+      hook: 'KEEP WALKING',
+      angle: 'Retro pixel character crosses collapsing pixel bridge step by step using tense ambient SFX without dialog.',
+      source_name: 'tren pencarian tinggi',
+      research_date: '2026-12-07',
+    }),
+  });
+  assert.equal(weakSrc.status, 201);
+  assert.equal(weakSrc.json.item.confidence, 'rendah');
+  assert.equal(weakSrc.json.item.source_valid, false);
+  // Tidak bisa langsung to-task (409)
+  assert.equal((await req('/api/content-bank/' + weakSrc.json.item.id + '/to-task', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ assigned_to: 'vigay' }),
+  })).status, 409);
+
+  // 6) Klaim faktual tak terverifikasi (skor tidak ada di data live) -> status=unverified & disembunyikan dari daftar default
+  const unv = await req('/api/content-bank', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: 'yt-askhila',
+      title: 'Bedah Kemenangan Persib 5-0 atas Lawan Tangguh Pekan Ini',
+      hook: 'PESTA GOL PERSIB',
+      angle: 'Mengulas lima gol Persib Bandung dan efektivitas serangan balik sayap kanan.',
+      source_name: 'Forum Bobotoh',
+      research_date: '2026-12-07',
+      persibFacts: mockPersibFacts,
+    }),
+  });
+  assert.equal(unv.status, 201);
+  assert.equal(unv.json.item.status, 'unverified');
+  const defaultList = await req('/api/content-bank', { cookie: yCookie });
+  assert.ok(!defaultList.json.items.some(i => i.id === unv.json.item.id), 'Ide unverified harus disembunyikan dari daftar default');
+  const unvList = await req('/api/content-bank?status=unverified', { cookie: yCookie });
+  assert.ok(unvList.json.items.some(i => i.id === unv.json.item.id));
+
+  // 7) Ide valid terverifikasi + anti-duplikat (409) + reject wajib alasan (400)
+  const goodIdea = await req('/api/content-bank', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: 'yt-askhila',
+      title: 'Persib Naik ke Peringkat 5 BRI Super League Usai Menang 3-1',
+      hook: 'PERSIB TEMBUS 5 BESAR',
+      angle: 'Bedah kemenangan tandang Persib 3-1 yang membawa Maung Bandung mengoleksi 22 poin di peringkat 5 klasemen.',
+      source_name: 'I.League BRI Super League + ANTARA News',
+      source_url: 'https://www.ileague.id/table/index/BRI_SUPER_LEAGUE_2026-27',
+      research_date: '2026-12-07',
+      data_date: '2026-12-07',
+      persibFacts: mockPersibFacts,
+    }),
+  });
+  assert.equal(goodIdea.status, 201);
+  assert.equal(goodIdea.json.item.status, 'idea');
+  assert.equal(goodIdea.json.item.confidence, 'tinggi');
+  assert.equal(goodIdea.json.item.fact_status, 'verified');
+
+  // Duplikat judul/tema mirip -> ditolak 409 dengan duplicate_of
+  const dupIdea = await req('/api/content-bank', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: 'yt-askhila',
+      title: 'Persib Naik Peringkat 5 BRI Super League Setelah Menang 3-1',
+      hook: 'PERSIB 5 BESAR',
+      angle: 'Bedah kemenangan tandang Persib 3-1 yang membawa Maung Bandung mengoleksi 22 poin di peringkat 5.',
+      source_name: 'ANTARA News',
+      research_date: '2026-12-07',
+      persibFacts: mockPersibFacts,
+    }),
+  });
+  assert.equal(dupIdea.status, 409);
+  assert.ok(dupIdea.json.duplicate_of);
+
+  // Reject tanpa alasan -> 400; dengan alasan -> 200
+  assert.equal((await req('/api/content-bank/' + weakSrc.json.item.id + '/reject', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: '' }),
+  })).status, 400);
+  const rejOk = await req('/api/content-bank/' + weakSrc.json.item.id + '/reject', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: 'sumber tidak spesifik' }),
+  });
+  assert.equal(rejOk.status, 200);
+  assert.equal(rejOk.json.item.status, 'rejected');
+  assert.equal(rejOk.json.item.reject_reason, 'sumber tidak spesifik');
+});
+
+test('18. Enforce FB Approval (Teddai 403, Vigay 403, Jkowi OK), Unapprove, Vigay YT Self-Approve & Default Privacy Public', async () => {
+  const yCookie = (await loginAs('yogi', 'yogi-pass')).cookie;
+  const jCookie = (await loginAs('jkowi', 'jkowi-pass')).cookie;
+  const vCookie = (await loginAs('vigay', 'vigay-pass')).cookie;
+
+  // Buat akun teddai dengan can_approve=true & allow_self_approve=true (persis kondisi live 4X sebelum patch!)
+  await req('/api/agents', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: 'teddai',
+      display_name: 'Teddai',
+      role: 'analyst',
+      password: 'teddai-pass',
+      can_approve: true,
+      allow_self_approve: true,
+    }),
+  });
+  const tCookie = (await loginAs('teddai', 'teddai-pass')).cookie;
+
+  // Teddai bukan poster -> tidak boleh membuat job posting (403)
+  assert.equal((await req('/api/queue', {
+    method: 'POST', cookie: tCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4', target: 'fb-moodbyte', title: 'Teddai Post Attempt' }),
+  })).status, 403);
+
+  // Jkowi buat job Facebook pending_approval (tanpa privacyStatus -> harus default 'public', bukan 'unlisted')
+  const fbJob = await req('/api/queue', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      target: 'fb-moodbyte',
+      title: 'The Right Door FB Enforcement Test',
+      initial_status: 'pending_approval',
+    }),
+  });
+  assert.equal(fbJob.status, 201);
+  assert.equal(fbJob.json.job.privacyStatus, 'public');
+  const fbId = fbJob.json.job.id;
+
+  // Teddai & Vigay WAJIB DITOLAK 403 saat mencoba approve job Facebook (walau Teddai punya can_approve=true!)
+  const tApp = await req('/api/jobs/' + fbId + '/approve', { method: 'POST', cookie: tCookie });
+  assert.equal(tApp.status, 403);
+  assert.ok(/yogi atau jkowi/i.test(tApp.json.error));
+
+  const vApp = await req('/api/jobs/' + fbId + '/approve', { method: 'POST', cookie: vCookie });
+  assert.equal(vApp.status, 403);
+
+  // Jkowi boleh approve job Facebook sendiri setelah QC lolos -> 200 queued
+  const jApp = await req('/api/jobs/' + fbId + '/approve', { method: 'POST', cookie: jCookie });
+  assert.equal(jApp.status, 200);
+  assert.equal(jApp.json.job.status, 'queued');
+  assert.equal(jApp.json.job.approved_by, 'jkowi');
+
+  // Unapprove: Teddai & Vigay ditolak 403; Jkowi/Yogi berhasil mengembalikan queued -> pending_approval
+  assert.equal((await req('/api/jobs/' + fbId + '/unapprove', { method: 'POST', cookie: tCookie })).status, 403);
+  assert.equal((await req('/api/jobs/' + fbId + '/unapprove', { method: 'POST', cookie: vCookie })).status, 403);
+  const unapp = await req('/api/jobs/' + fbId + '/unapprove', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note: 'Perlu cek ulang caption' }),
+  });
+  assert.equal(unapp.status, 200);
+  assert.equal(unapp.json.job.status, 'pending_approval');
+  assert.equal(unapp.json.job.unapproved_by, 'jkowi');
+  assert.ok(unapp.json.job.unapproved_at);
+  assert.ok(unapp.json.job.unapproved_at_wib.endsWith('+07:00'));
+  await req('/api/jobs/' + fbId, { method: 'DELETE', cookie: yCookie });
+
+  // Alur YouTube tidak rusak: Vigay tetap boleh self-approve job YouTube buatannya sendiri + default privacy 'public'
+  const ytJob = await req('/api/queue', {
+    method: 'POST', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      target: 'yt-askhila',
+      title: 'Vigay YT Askhila Self-Approve Test',
+      initial_status: 'pending_approval',
+    }),
+  });
+  assert.equal(ytJob.status, 201);
+  assert.equal(ytJob.json.job.privacyStatus, 'public', 'Default privacy YT tidak boleh unlisted');
+  const vYtApp = await req('/api/jobs/' + ytJob.json.job.id + '/approve', { method: 'POST', cookie: vCookie });
+  assert.equal(vYtApp.status, 200);
+  assert.equal(vYtApp.json.job.approved_by, 'vigay');
+  await req('/api/jobs/' + ytJob.json.job.id, { method: 'DELETE', cookie: yCookie });
+});
+
+test('19. WIB Timestamps (+07:00), Google Drive Backup Fallback, & Token Health Monitor (7-Day YT Warning)', async () => {
+  const { executeJob } = require('./lib/worker');
+  const { updateDestination } = require('./lib/store');
+  const yCookie = (await loginAs('yogi', 'yogi-pass')).cookie;
+
+  // 1) Item E: scheduled_at UTC 12:10 -> scheduled_at_wib WAJIB 19:10:00+07:00 di job, /api/queue, & /api/calendar
+  const wibJob = await req('/api/queue', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      target: 'yt-moodbyte',
+      title: 'WIB Offset Verification Job',
+      scheduled_at: '2026-12-07T12:10:00.000Z',
+      initial_status: 'draft',
+    }),
+  });
+  assert.equal(wibJob.status, 201);
+  assert.equal(wibJob.json.job.scheduled_at, '2026-12-07T12:10:00.000Z');
+  assert.equal(wibJob.json.job.scheduled_at_wib, '2026-12-07T19:10:00+07:00');
+
+  const qRes = await req('/api/queue', { cookie: yCookie });
+  const qItem = qRes.json.jobs.find(j => j.id === wibJob.json.job.id);
+  assert.equal(qItem.scheduled_at_wib, '2026-12-07T19:10:00+07:00');
+
+  const calRes = await req('/api/calendar?month=2026-12', { cookie: yCookie });
+  const calItem = calRes.json.jobs.find(j => j.id === wibJob.json.job.id);
+  assert.equal(calItem.scheduled_at_wib, '2026-12-07T19:10:00+07:00');
+  await req('/api/jobs/' + wibJob.json.job.id, { method: 'DELETE', cookie: yCookie });
+
+  // 2) Item D: Google Drive Fallback saat file tidak ada di NAS
+  const mockDrive = require('http').createServer((dreq, dres) => {
+    if (dreq.url.includes('/files/1DriveMockFileId123456789?alt=media') && dreq.headers.authorization === 'Bearer mock-drive-token') {
+      dres.writeHead(200, { 'Content-Type': 'video/mp4' });
+      return dres.end(Buffer.from('MOCK_DRIVE_MP4_BYTES_1234567890'));
+    }
+    dres.writeHead(404);
+    dres.end('not found');
+  });
+  await new Promise(resolve => mockDrive.listen(0, '127.0.0.1', resolve));
+  const drivePort = mockDrive.address().port;
+  const manifestPath = path.join(TMP, 'videos-manifest.md');
+  fs.writeFileSync(manifestPath, '| Video Path | Drive File ID |\n|---|---|\n| videos/missing-nas/backup-clip.mp4 | 1DriveMockFileId123456789 |\n');
+
+  const prevMan = CFG.DRIVE_MANIFEST_PATH;
+  const prevTok = CFG.DRIVE_ACCESS_TOKEN;
+  const prevApi = CFG.DRIVE_API_BASE;
+  CFG.DRIVE_MANIFEST_PATH = manifestPath;
+  CFG.DRIVE_ACCESS_TOKEN = 'mock-drive-token';
+  CFG.DRIVE_API_BASE = 'http://127.0.0.1:' + drivePort;
+
+  try {
+    const drvJob = addJob({
+      file: 'videos/missing-nas/backup-clip.mp4',
+      target: 'yt-moodbyte',
+      title: 'Drive Fallback Test Clip',
+      dry_run: true,
+    }, 'yogi', 'queued');
+    const done = await executeJob(drvJob);
+    assert.equal(done.status, 'dry_run_ok');
+    assert.equal(done.file_source, 'drive');
+    assert.equal(done.result.file_source, 'drive');
+    assert.equal(done.result.drive_file_id, '1DriveMockFileId123456789');
+    await req('/api/jobs/' + drvJob.id, { method: 'DELETE', cookie: yCookie });
+  } finally {
+    CFG.DRIVE_MANIFEST_PATH = prevMan;
+    CFG.DRIVE_ACCESS_TOKEN = prevTok;
+    CFG.DRIVE_API_BASE = prevApi;
+    mockDrive.close();
+  }
+
+  // 3) Item F: Monitor Kesehatan Token -> peringatan 2 hari sebelum expired 7 hari YT Testing Mode
+  const sixDaysAgo = new Date(Date.now() - 6 * 86400000).toISOString();
+  updateDestination('yt-moodbyte', { token_updated_at: sixDaysAgo });
+  const thRes = await req('/api/settings/token-health', { cookie: yCookie });
+  assert.equal(thRes.status, 200);
+  const ym = thRes.json.items.find(i => i.id === 'yt-moodbyte');
+  assert.equal(ym.status, 'warning', 'Token YT berumur 6 hari (sisa 1 hari) harus memicu warning');
+  assert.ok(thRes.json.alert_count >= 1);
+  assert.ok(thRes.json.drive_fallback && typeof thRes.json.drive_fallback.ready === 'boolean');
 });

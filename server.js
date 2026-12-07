@@ -9,7 +9,7 @@ const crypto = require('crypto');
 
 const {
   PORT, HOST, VIDEOS_ROOT, ANALYTICS_CACHE, CFG, AI_DAILY_QUOTA,
-  getOmniKey, updateEnvKey, toWibDateStr, todayWibStr,
+  getOmniKey, updateEnvKey, toWibDateStr, toWibIso, todayWibStr,
 } = require('./lib/config');
 const {
   USERS, LAST_SEEN,
@@ -30,7 +30,7 @@ const {
   logActivity, readActivity,
   aiUsageStats, readKnowledge, saveKnowledge, getDestinationRule, updateDestinationRule,
   listDestinations, getDestination, isValidDestination, createDestination, updateDestination,
-  getAgentProfile, saveAgentProfile, hasFullAccess, canUserApprove, listApproversForJob,
+  getAgentProfile, saveAgentProfile, hasFullAccess, canUserApprove, canUserUnapprove, isFacebookTarget, isNonPosterAgent, listApproversForJob,
   listContentBank, addContentBankItems, getContentBankItem, updateContentBankItem, deleteContentBankItem,
   getAiScheduleConfig, saveAiScheduleConfig,
 } = require('./lib/store');
@@ -38,15 +38,17 @@ const {
   getTelegramStatus, sendTelegram, notifyTelegramAsync, sendTelegramApprovalRequest,
   agentWebhookEnvKey, getAgentWebhookUrl, sendAgentWebhook, triggerAgentWebhookAsync,
   getAiModelConfig, listOmniModels, getAiCircuitStatus, callOmniChat,
-  resolveYtDest, ytAuthUrl, ytExchangeAuthCode,
+  resolveYtDest, ytAuthUrl, ytExchangeAuthCode, getTokenHealthReport,
   getAnalytics, fbListComments, fbReplyComment, ytListComments, ytReplyComment,
 } = require('./lib/integrations');
 const { getNextSlots, findSlotConflict, findSimilarThemes } = require('./lib/schedule');
-const { approveJobAction, requestJobRevisionAction, startTelegramPoller } = require('./lib/telegram-bot');
+const { approveJobAction, requestJobRevisionAction, unapproveJobAction, startTelegramPoller } = require('./lib/telegram-bot');
 const {
   buildRichHubContext, runContentResearch, runDailyMorningBrief,
   generateAiCopy, generateAiThumbnail, parseJsonLoose,
 } = require('./lib/ai-tools');
+const { fetchPersibLiveFacts, evaluateContentIdea } = require('./lib/content-gate');
+const { getDriveFallbackStatus, lookupDriveFileId } = require('./lib/drive-fallback');
 const { EXECUTING, executeJob, startWorker } = require('./lib/worker');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -177,6 +179,7 @@ route('GET', '/health', (req, res) => {
     yt_moodbyte: CFG.YT_MOODBYTE_REFRESH_TOKEN ? 'ada' : 'belum',
     telegram: getTelegramStatus().configured ? 'ada' : 'belum',
     ai_model: getAiModelConfig().primary,
+    drive_fallback: getDriveFallbackStatus().ready ? 'siap' : 'belum lengkap',
   });
 }, { public: true });
 
@@ -190,6 +193,8 @@ route('GET', '/api/auth/me', (req, res, ctx) => {
     full_access: !!prof.full_access,
     can_approve: !!prof.can_approve,
     allow_self_approve: !!prof.allow_self_approve,
+    can_unapprove: canUserUnapprove(ctx.user),
+    is_non_poster: isNonPosterAgent(ctx.user),
   });
 }, { public: true });
 
@@ -215,6 +220,8 @@ route('POST', '/api/auth/login', async (req, res) => {
     full_access: !!prof.full_access,
     can_approve: !!prof.can_approve,
     allow_self_approve: !!prof.allow_self_approve,
+    can_unapprove: canUserUnapprove(uname),
+    is_non_poster: isNonPosterAgent(uname),
   }, {
     'Set-Cookie': buildSessionCookie(t, req),
   });
@@ -436,6 +443,8 @@ route('GET', '/api/destinations/:id/detail', (req, res, ctx) => {
         title: j.title || j.file,
         file: j.file,
         posted_at: j.posted_at || null,
+        posted_at_wib: j.posted_at ? toWibIso(j.posted_at) : null,
+        file_source: j.file_source || (j.result && j.result.file_source) || 'nas',
         url: (j.result && j.result.url) || null,
         post_id: (j.result && j.result.post_id) || null,
         views: ar.views != null ? ar.views : null,
@@ -719,6 +728,9 @@ route('GET', '/api/queue', (req, res) => {
 });
 
 route('POST', '/api/queue', async (req, res, ctx) => {
+  if (isNonPosterAgent(ctx.user)) {
+    return sendJson(res, 403, { error: ctx.user + ' adalah Analis/QC, bukan poster — tidak dapat membuat job posting' });
+  }
   const body = await readBody(req);
   const targets = Array.isArray(body.targets) && body.targets.length
     ? [...new Set(body.targets.map(String))]
@@ -729,7 +741,14 @@ route('POST', '/api/queue', async (req, res, ctx) => {
     if (!dest) return sendJson(res, 400, { error: 'target tidak dikenal: ' + t });
     if (dest.active === false) return sendJson(res, 400, { error: 'destinasi sedang diarsipkan/nonaktif: ' + t });
   }
-  try { resolveVideo(body.file); } catch (e) { return sendJson(res, 400, { error: String(e.message) }); }
+  try {
+    resolveVideo(body.file);
+  } catch (nasErr) {
+    const drv = lookupDriveFileId(body.file);
+    if (!drv.found || !getDriveFallbackStatus().credentials_configured) {
+      return sendJson(res, 400, { error: String(nasErr.message) });
+    }
+  }
   if (body.thumbnail) {
     try { resolveThumbnail(body.thumbnail); } catch (e) { return sendJson(res, 400, { error: String(e.message) }); }
   }
@@ -895,6 +914,9 @@ function notifyApproversOfPendingJob(job, requester, warnings, actionLabel) {
 
 function assertCanApproveOrReview(user, job, actionName) {
   if (canUserApprove(user, job)) return null;
+  if (job && isFacebookTarget(job.target)) {
+    return 'job Facebook (' + job.target + ') hanya boleh disetujui/direview oleh yogi atau jkowi; akun "' + user + '" tidak berwenang';
+  }
   const prof = getAgentProfile(user);
   if (prof.can_approve && job && job.created_by === user && !prof.allow_self_approve) {
     return 'akun ' + user + ' tidak diizinkan self-approve/review job buatan sendiri (minta owner atau aktifkan opsi Self-Approve di Tim & Agen)';
@@ -910,6 +932,19 @@ route('POST', '/api/jobs/:id/approve', (req, res, ctx) => {
   const updated = approveJobAction(job, ctx.user, 'dashboard');
   sendJson(res, 200, { job: updated });
 });
+
+async function handleUnapproveJob(req, res, ctx) {
+  if (!canUserUnapprove(ctx.user)) {
+    return sendJson(res, 403, { error: 'hanya yogi atau jkowi yang bisa membatalkan persetujuan (unapprove) job' });
+  }
+  const job = getJob(ctx.params.id);
+  if (!job) return sendJson(res, 404, { error: 'job tidak ditemukan' });
+  const body = await readBody(req);
+  const updated = unapproveJobAction(job, ctx.user, body.note, 'dashboard');
+  sendJson(res, 200, { job: updated });
+}
+route('POST', '/api/jobs/:id/unapprove', handleUnapproveJob);
+route('POST', '/api/jobs/:id/revert', handleUnapproveJob);
 
 route('POST', '/api/jobs/:id/request-revision', async (req, res, ctx) => {
   const job = getJob(ctx.params.id);
@@ -941,6 +976,7 @@ route('POST', '/api/jobs/:id/duplicate', (req, res, ctx) => {
   if (!job) return sendJson(res, 404, { error: 'job tidak ditemukan' });
   const dup = listJobs().find(j => j.file === job.file && j.target === job.target && ['queued', 'posting', 'pending_approval'].includes(j.status));
   if (dup) return sendJson(res, 409, { error: 'job untuk video+target ini sudah ada: ' + dup.id + ' (' + dup.status + ')', job: dup });
+  const rule = getDestinationRule(job.target);
   const copy = addJob({
     file: job.file,
     target: job.target,
@@ -948,7 +984,7 @@ route('POST', '/api/jobs/:id/duplicate', (req, res, ctx) => {
     caption: job.caption,
     tags: job.tags,
     categoryId: job.categoryId,
-    privacyStatus: job.privacyStatus,
+    privacyStatus: job.privacyStatus || rule.privacy_default || 'public',
     isShort: job.isShort,
     thumbnail: job.thumbnail,
     dry_run: false,
@@ -1124,6 +1160,7 @@ route('GET', '/api/calendar', (req, res, ctx) => {
       status: j.status,
       date: toWibDateStr(d),
       scheduled_at: j.scheduled_at || null,
+      scheduled_at_wib: j.scheduled_at_wib || (j.scheduled_at ? toWibIso(j.scheduled_at) : null),
       url: (j.result && j.result.url) || null,
     };
   });
@@ -1484,21 +1521,87 @@ route('POST', '/api/settings/ai-schedule', async (req, res, ctx) => {
   });
 });
 
-// Bank Konten (Riset Konten Ramai oleh Otak AI + Manajemen Ide)
+// Monitor Kesehatan Token (YT Testing Mode 7 hari + FB Page + status Drive fallback)
+route('GET', '/api/settings/token-health', async (req, res, ctx) => {
+  const live = ctx.url.searchParams.get('live') === '1';
+  const report = await getTokenHealthReport(live);
+  report.drive_fallback = getDriveFallbackStatus();
+  sendJson(res, 200, report);
+});
+
+// Bank Konten (Riset Konten Ramai oleh Otak AI + 7 Gerbang Kualitas & Workflow Approval)
 route('GET', '/api/content-bank', (req, res, ctx) => {
   const target = ctx.url.searchParams.get('target') || '';
   const status = ctx.url.searchParams.get('status') || '';
-  const items = listContentBank({ target: target || undefined, status: status || undefined });
-  sendJson(res, 200, { items });
+  const confidence = ctx.url.searchParams.get('confidence') || '';
+  const includeHidden = ctx.url.searchParams.get('include_hidden') === '1';
+  const items = listContentBank({
+    target: target || undefined,
+    status: status || undefined,
+    confidence: confidence || undefined,
+    include_hidden: includeHidden,
+  });
+  const all = listContentBank({ status: 'all' });
+  const counts = {};
+  for (const it of all) counts[it.status] = (counts[it.status] || 0) + 1;
+  sendJson(res, 200, { items, counts });
+});
+
+route('GET', '/api/content-bank/persib-facts', async (req, res, ctx) => {
+  const refresh = ctx.url.searchParams.get('refresh') === '1';
+  const facts = await fetchPersibLiveFacts(refresh);
+  sendJson(res, 200, facts);
 });
 
 route('POST', '/api/content-bank', async (req, res, ctx) => {
   const body = await readBody(req);
   if (!body.title || !String(body.title).trim()) return sendJson(res, 400, { error: 'judul ide wajib' });
-  const saved = addContentBankItems([body], ctx.user);
+  const target = String(body.target || 'umum').trim();
+  const destRule = isValidDestination(target) ? getDestinationRule(target) : null;
+  let persibFacts = body.persibFacts;
+  if (persibFacts === undefined && (target === 'yt-askhila' || /\bpersib\b/i.test(String(body.title || '') + ' ' + String(body.angle || '')))) {
+    persibFacts = await fetchPersibLiveFacts(false).catch(() => null);
+  }
+  const gate = evaluateContentIdea(body, {
+    destRule,
+    persibFacts,
+    existingBank: listContentBank({ status: 'all' }),
+    existingJobs: listJobs(),
+  });
+  if (gate.is_duplicate) {
+    return sendJson(res, 409, {
+      error: 'duplikat terdeteksi: ' + gate.reject_reason,
+      duplicate_of: gate.duplicate_of,
+      gate,
+    });
+  }
+  const payload = Object.assign({}, body, {
+    target,
+    status: gate.status,
+    confidence: gate.confidence,
+    fact_status: gate.fact_status,
+    source_valid: gate.source_valid,
+    source_name: gate.source_name,
+    source_trend: gate.source_name,
+    source_url: gate.source_url,
+    research_date: gate.research_date,
+    data_date: gate.data_date,
+    reject_reason: gate.reject_reason,
+    flags: gate.flags,
+  });
+  if (gate.status === 'rejected') {
+    // Simpan sebagai rejected dengan reject_reason supaya AI tidak mengusulkan ulang, lalu kembalikan status 422
+    const savedRej = addContentBankItems([payload], ctx.user);
+    return sendJson(res, 422, {
+      error: 'ide ditolak gerbang kualitas: ' + gate.reject_reason,
+      item: savedRej[0] || payload,
+      gate,
+    });
+  }
+  const saved = addContentBankItems([payload], ctx.user);
   if (!saved.length) return sendJson(res, 409, { error: 'ide dengan judul & target tersebut sudah ada di Bank Konten' });
-  logActivity(ctx.user, 'content_bank_added', saved[0].title);
-  sendJson(res, 201, { item: saved[0] });
+  logActivity(ctx.user, 'content_bank_added', saved[0].title + ' [' + saved[0].status + '/' + saved[0].confidence + ']');
+  sendJson(res, 201, { item: saved[0], gate });
 });
 
 route('POST', '/api/content-bank/research', async (req, res, ctx) => {
@@ -1508,6 +1611,7 @@ route('POST', '/api/content-bank/research', async (req, res, ctx) => {
       target: body.target || '',
       topic: body.topic || '',
       count: body.count,
+      persibFacts: body.persibFacts,
     });
     sendJson(res, 200, out);
   } catch (e) {
@@ -1515,8 +1619,48 @@ route('POST', '/api/content-bank/research', async (req, res, ctx) => {
   }
 });
 
+route('POST', '/api/content-bank/:id/approve', (req, res, ctx) => {
+  const item = getContentBankItem(ctx.params.id);
+  if (!item) return sendJson(res, 404, { error: 'item Bank Konten tidak ditemukan' });
+  if (item.fact_status === 'false') {
+    return sendJson(res, 409, { error: 'ide dengan fakta terbukti salah tidak dapat disetujui — perbaiki judul/klaim terlebih dahulu' });
+  }
+  if (!item.source_valid && item.confidence === 'rendah' && !hasFullAccess(ctx.user)) {
+    return sendJson(res, 409, { error: 'ide tanpa sumber spesifik (confidence rendah) hanya dapat disetujui setelah sumber dilengkapi atau oleh owner/full akses' });
+  }
+  const updated = updateContentBankItem(item.id, {
+    status: 'approved',
+    reject_reason: '',
+    approved_by: ctx.user,
+    approved_at: new Date().toISOString(),
+  });
+  logActivity(ctx.user, 'content_bank_approved', item.id + ' / ' + item.title);
+  sendJson(res, 200, { item: updated });
+});
+
+route('POST', '/api/content-bank/:id/reject', async (req, res, ctx) => {
+  const item = getContentBankItem(ctx.params.id);
+  if (!item) return sendJson(res, 404, { error: 'item Bank Konten tidak ditemukan' });
+  const body = await readBody(req);
+  const reason = String(body.reason || body.reject_reason || '').trim();
+  if (!reason) {
+    return sendJson(res, 400, { error: 'alasan penolakan (reason) wajib diisi agar AI tidak mengusulkan ulang topik serupa' });
+  }
+  const updated = updateContentBankItem(item.id, {
+    status: 'rejected',
+    reject_reason: reason,
+    rejected_by: ctx.user,
+    rejected_at: new Date().toISOString(),
+  });
+  logActivity(ctx.user, 'content_bank_rejected', item.id + ' — ' + reason.slice(0, 100));
+  sendJson(res, 200, { item: updated });
+});
+
 route('PATCH', '/api/content-bank/:id', async (req, res, ctx) => {
   const body = await readBody(req);
+  if (body.status === 'rejected' && !String(body.reject_reason || body.reason || '').trim()) {
+    return sendJson(res, 400, { error: 'status rejected wajib menyertakan reject_reason' });
+  }
   const updated = updateContentBankItem(ctx.params.id, body);
   if (!updated) return sendJson(res, 404, { error: 'item Bank Konten tidak ditemukan' });
   sendJson(res, 200, { item: updated });
@@ -1530,6 +1674,14 @@ route('DELETE', '/api/content-bank/:id', (req, res, ctx) => {
 route('POST', '/api/content-bank/:id/to-task', async (req, res, ctx) => {
   const item = getContentBankItem(ctx.params.id);
   if (!item) return sendJson(res, 404, { error: 'item Bank Konten tidak ditemukan' });
+  if (item.status !== 'approved') {
+    return sendJson(res, 409, {
+      error: 'hanya ide berstatus approved yang bisa dijadikan tugas/job (status saat ini: ' + item.status + '). Setujui ide terlebih dahulu.',
+    });
+  }
+  if (!item.source_valid && item.confidence === 'rendah') {
+    return sendJson(res, 409, { error: 'ide tanpa sumber spesifik (confidence rendah) tidak bisa langsung dijadikan tugas' });
+  }
   const body = await readBody(req);
   const to = String(body.assigned_to || '').toLowerCase();
   if (!USERS[to] || USERS[to].disabled) return sendJson(res, 400, { error: 'assigned_to tidak dikenal atau nonaktif' });
@@ -1538,7 +1690,7 @@ route('POST', '/api/content-bank/:id/to-task', async (req, res, ctx) => {
     item.hook ? ('Hook / Thumbnail: ' + item.hook) : '',
     item.angle ? ('Konsep: ' + item.angle) : '',
     item.why_trending ? ('Alasan ramai: ' + item.why_trending) : '',
-    item.source_trend ? ('Sumber tren: ' + item.source_trend) : '',
+    item.source_name ? ('Sumber: ' + item.source_name + (item.source_url ? ' (' + item.source_url + ')' : '') + ' | Tanggal data: ' + (item.data_date || item.research_date || '-')) : '',
   ].filter(Boolean).join('\n');
   const nt = addTask({
     assigned_to: to,
@@ -1548,7 +1700,7 @@ route('POST', '/api/content-bank/:id/to-task', async (req, res, ctx) => {
     priority: body.priority || 'normal',
     payload: { content_bank_id: item.id, target: item.target },
   }, ctx.user);
-  const updatedItem = updateContentBankItem(item.id, { status: 'assigned', task_id: nt.id });
+  const updatedItem = updateContentBankItem(item.id, { status: 'task', task_id: nt.id });
   logActivity(ctx.user, 'content_bank_to_task', item.id + ' -> ' + nt.id + ' (' + to + ')');
   if (to !== ctx.user) {
     triggerAgentWebhookAsync(to, 'task_assigned', {

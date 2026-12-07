@@ -263,36 +263,43 @@
           <div class="card">
             <div class="row" style="justify-content:space-between">
               <div>
-                <h2 style="margin:0">💡 Bank Konten &amp; Riset Tren Otak AI</h2>
-                <p class="muted" style="margin:4px 0 0">Ide konten ramai hasil riset Google Trends + analitik internal sesuai aturan tiap Channel/Page. Agen bisa lanjut riset sendiri atau langsung jadikan Tugas.</p>
+                <h2 style="margin:0">💡 Bank Konten &amp; Gerbang Kualitas Riset AI</h2>
+                <p class="muted" style="margin:4px 0 0">Alur ketat: <b>idea → approved → task</b> (atau <b>rejected</b>). Ide dengan klaim faktual dicek terhadap data live, sumber wajib spesifik + bertanggal, dan hanya ide <b>approved</b> yang bisa dijadikan Tugas.</p>
               </div>
               <div class="row">
                 <button class="primary" onclick="runAiResearchNow()">🔍 Riset Konten Ramai Sekarang</button>
                 <button class="ghost" onclick="runMorningBriefNow('cb-msg')">☀️ Kirim Briefing ke #umum</button>
               </div>
             </div>
+            <div id="cbPersibFacts" class="note" style="margin-top:10px;display:none"></div>
             <div class="row" style="margin-top:10px">
               <select id="cb-target" onchange="loadContentBank()" style="width:185px"><option value="">Semua destinasi</option></select>
-              <select id="cb-status" onchange="loadContentBank()" style="width:155px">
-                <option value="">Semua status</option>
-                <option value="idea" selected>Ide Baru</option>
-                <option value="assigned">Sudah Ditugaskan</option>
-                <option value="produced">Sudah Diproduksi</option>
-                <option value="archived">Arsip</option>
+              <select id="cb-status" onchange="loadContentBank()" style="width:190px">
+                <option value="" selected>Siap Pakai (Idea + Approved)</option>
+                <option value="idea">Idea (Menunggu Approve)</option>
+                <option value="approved">Approved (Siap Jadi Tugas)</option>
+                <option value="task">Sudah Jadi Tugas</option>
+                <option value="unverified">Unverified (Perlu Cek Fakta)</option>
+                <option value="rejected">Rejected (Ditolak)</option>
+                <option value="all">Semua Status</option>
               </select>
-              <input id="cb-topic" placeholder="Fokus topik riset (opsional, mis. motivasi malam / koplo Persib)" style="flex:1;min-width:180px">
+              <input id="cb-topic" placeholder="Fokus topik riset (opsional, mis. motivasi retro / analisis Persib)" style="flex:1;min-width:180px">
               <button class="ghost" onclick="loadContentBank()">↻ Refresh</button>
             </div>
             <span id="cb-msg" class="muted"></span>
             <details style="margin-top:10px">
-              <summary class="muted" style="cursor:pointer">＋ Tambah ide Bank Konten manual</summary>
+              <summary class="muted" style="cursor:pointer">＋ Tambah ide Bank Konten manual (melewati gerbang kualitas)</summary>
               <div class="row" style="margin-top:8px">
                 <select id="cb-new-target" style="width:185px"></select>
                 <input id="cb-new-title" placeholder="Judul ide konten" style="flex:1">
               </div>
               <div class="row">
-                <input id="cb-new-hook" placeholder="Hook / teks thumbnail (opsional)" style="flex:1">
-                <input id="cb-new-angle" placeholder="Konsep / catatan singkat" style="flex:1">
+                <input id="cb-new-hook" placeholder="Hook tajam (2-7 kata, tanpa clickbait)" style="flex:1">
+                <input id="cb-new-angle" placeholder="Konsep spesifik (apa yang dibahas & kenapa menarik, min 35 karakter)" style="flex:1">
+              </div>
+              <div class="row">
+                <input id="cb-new-source" placeholder="Sumber spesifik (cth: I.League BRI Super League / detikSport / Google Trends US)" style="flex:1">
+                <input id="cb-new-url" placeholder="URL sumber (opsional)" style="flex:1">
                 <button class="primary" onclick="addManualContentIdea()">Simpan Ide</button>
               </div>
             </details>
@@ -667,6 +674,20 @@
       <!-- 6. PENGATURAN & STATUS -->
       <section id="view-status" class="hidden">
         <div class="card"><h2>Status &amp; Koneksi</h2><div id="statusList">memuat…</div></div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between">
+            <div>
+              <h2 style="margin:0">🔐 Monitor Kesehatan Token (YT 7-Hari &amp; FB Page) &amp; Fallback Drive</h2>
+              <p class="muted" style="margin:4px 0 0">Peringatan 2 hari sebelum refresh token YouTube kedaluwarsa (mode Testing Google 7 hari), cek live FB Page, dan status fallback Google Drive.</p>
+            </div>
+            <div class="row">
+              <button class="ghost" onclick="loadTokenHealth(false)">↻ Refresh</button>
+              <button class="primary" onclick="loadTokenHealth(true)">⚡ Cek Live Token</button>
+            </div>
+          </div>
+          <div id="tokenHealthBox" class="muted" style="margin-top:10px">memuat…</div>
+          <div id="tokenHealthOauthBox" style="margin-top:8px"></div>
+        </div>
         <div class="card"><h2>Pemakaian AI per Agen</h2><div id="aiUsageTable" class="muted">memuat…</div></div>
         <div class="card">
           <h2>Otak AI / OmniRoute (Model &amp; Auto-Fallback)</h2>

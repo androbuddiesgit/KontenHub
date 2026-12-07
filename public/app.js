@@ -88,13 +88,51 @@ function fmtAgo(ts) {
   return Math.floor(h / 24) + ' hari lalu';
 }
 
+function fmtWib(iso, dateOnly) {
+  if (!iso) return '—';
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso);
+  var opts = dateOnly
+    ? { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric' }
+    : { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false };
+  try {
+    return d.toLocaleString('id-ID', opts) + (dateOnly ? '' : ' WIB');
+  } catch (e) {
+    var w = new Date(d.getTime() + 7 * 3600 * 1000);
+    return w.toISOString().slice(0, dateOnly ? 10 : 16).replace('T', ' ') + (dateOnly ? '' : ' WIB');
+  }
+}
+
+function isFbTargetClient(target) {
+  var t = String(target || '').toLowerCase();
+  var d = destinationsCache.find(function (x) { return x.id === t; });
+  if (d) return d.platform === 'facebook';
+  return t.indexOf('fb-') === 0;
+}
+
+function canMeApproveJob(j) {
+  if (!j) return false;
+  if (isFbTargetClient(j.target)) {
+    return meUser === 'yogi' || meUser === 'jkowi';
+  }
+  if (isAdminMe()) return true;
+  if (meUser === 'vigay' && !isFbTargetClient(j.target) && j.created_by === 'vigay') return true;
+  return !!(mePerms.can_approve && (mePerms.allow_self_approve || j.created_by !== meUser));
+}
+
+function canMeUnapprove() {
+  return meUser === 'yogi' || meUser === 'jkowi';
+}
+
 function badge(s) {
   var labels = {
     draft: 'draft', pending_approval: 'review', queued: 'antre', posted: 'posted',
     failed: 'gagal', dry_run_ok: 'dry run ok', posting: 'posting…',
     ready: 'Siap Tayang', revision: 'Butuh Revisi', archive: 'Arsip', raw: 'Belum ditandai',
+    idea: 'idea', approved: 'approved', task: 'task', unverified: 'unverified', rejected: 'rejected',
   };
-  var cls = s === 'dry_run_ok' ? 'b-dry' : ('b-' + String(s || '').replace(/[^a-z0-9_]/gi, ''));
+  var clsMap = { dry_run_ok: 'b-dry', approved: 'b-posted', task: 'b-queued', unverified: 'b-pending_approval', rejected: 'b-failed' };
+  var cls = clsMap[s] || ('b-' + String(s || '').replace(/[^a-z0-9_]/gi, ''));
   return '<span class="badge ' + cls + '">' + esc(labels[s] || s) + '</span>';
 }
 
@@ -178,7 +216,7 @@ function showView(v, sub) {
   else if (v === 'schedule') showSubtab('schedule', sub || activeSubtabs.schedule);
   else if (v === 'office') showSubtab('office', sub || activeSubtabs.office);
   else if (v === 'analytics') loadAnalytics(false);
-  else if (v === 'status') { loadHealth(); loadAiUsage(); loadKnowledge(); loadTelegramStatus(); loadAgentSettings(); loadAiModelSettings(false); loadAiScheduleSettings(); }
+  else if (v === 'status') { loadHealth(); loadTokenHealth(false); loadAiUsage(); loadKnowledge(); loadTelegramStatus(); loadAgentSettings(); loadAiModelSettings(false); loadAiScheduleSettings(); }
 }
 
 document.querySelectorAll('.nav button').forEach(function (b) {
@@ -205,6 +243,7 @@ document.addEventListener('click', function (e) {
   else if (act === 'postJob') postJob(id, b.getAttribute('data-live') === '1');
   else if (act === 'editJob') openEditJob(id);
   else if (act === 'approveJob') approveJob(id);
+  else if (act === 'unapproveJob') unapproveJob(id);
   else if (act === 'reviseJob') reviseJob(id);
   else if (act === 'submitReviewJob') submitReviewJob(id);
   else if (act === 'retryJob') retryJob(id);
@@ -233,6 +272,8 @@ document.addEventListener('click', function (e) {
   else if (act === 'taskComment') taskComment(id);
   else if (act === 'taskToJob') taskToJob(id);
   else if (act === 'taskAiCopy') taskAiCopy(id);
+  else if (act === 'cbApprove') cbApprove(id);
+  else if (act === 'cbReject') cbReject(id);
   else if (act === 'cbToTask') cbToTask(id);
   else if (act === 'cbMarkProduced') cbMarkProduced(id);
   else if (act === 'cbDelete') cbDelete(id);
@@ -623,7 +664,8 @@ function loadCalendar() {
     var upcoming = d.upcoming || [];
     document.getElementById('calUpcoming').innerHTML = upcoming.length
       ? upcoming.map(function (j) {
-          return '<div style="padding:4px 0">' + esc(j.date) + ' · <b>' + esc(j.title) + '</b> → ' + esc(j.target) + ' · ' + badge(j.status) +
+          var wibLbl = j.scheduled_at_wib ? fmtWib(j.scheduled_at_wib) : esc(j.date);
+          return '<div style="padding:4px 0">' + esc(wibLbl) + ' · <b>' + esc(j.title) + '</b> → ' + esc(j.target) + ' · ' + badge(j.status) +
             (j.url ? ' · <a href="' + esc(j.url) + '" target="_blank" rel="noopener">lihat ↗</a>' : '') + '</div>';
         }).join('')
       : '<div class="muted">Tidak ada job terjadwal 7 hari ke depan.</div>';
@@ -1282,8 +1324,9 @@ function runSchedulePrecheck() {
 }
 
 function fmtDatetimeLocal(d) {
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') +
-    'T' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  var w = new Date(d.getTime() + 7 * 3600 * 1000);
+  return w.getUTCFullYear() + '-' + String(w.getUTCMonth() + 1).padStart(2, '0') + '-' + String(w.getUTCDate()).padStart(2, '0') +
+    'T' + String(w.getUTCHours()).padStart(2, '0') + ':' + String(w.getUTCMinutes()).padStart(2, '0');
 }
 
 function setSchedPreset(inputId, preset) {
@@ -1407,19 +1450,28 @@ function renderJobs() {
           : '<div class="bad" style="font-size:12px">🚨 Verifikasi menyimpang: ' + esc((j.verification.issues || []).join('; ')) + '</div>';
       }
       if (j.review_note) res += '<div class="bad" style="font-size:12px">Revisi: ' + esc(j.review_note) + '</div>';
-      if (j.retry_after) res += '<div class="muted" style="font-size:12px">Auto-retry #' + (j.retry_count || 1) + ' jam ' + esc(new Date(j.retry_after).toLocaleTimeString('id-ID')) + '</div>';
+      if (j.unapproved_by) res += '<div class="muted" style="font-size:12px">↩ Di-unapprove oleh ' + esc(j.unapproved_by) + (j.unapprove_note ? ' (' + esc(j.unapprove_note) + ')' : '') + '</div>';
+      if (j.file_source === 'drive') res += '<div class="muted" style="font-size:12px">☁️ Sumber: Google Drive fallback</div>';
+      if (j.retry_after) res += '<div class="muted" style="font-size:12px">Auto-retry #' + (j.retry_count || 1) + ' jam ' + esc(fmtWib(j.retry_after)) + '</div>';
 
       var act = '<div class="row">';
-      var canApproveThis = isAdminMe() || (mePerms.can_approve && (mePerms.allow_self_approve || j.created_by !== meUser));
-      if (j.status === 'pending_approval' && canApproveThis) {
-        act += '<button class="success" data-act="approveJob" data-id="' + esc(j.id) + '">✓ Setujui</button>';
-        act += '<button class="ghost" data-act="reviseJob" data-id="' + esc(j.id) + '">Revisi</button>';
+      var canApproveThis = canMeApproveJob(j);
+      if (j.status === 'pending_approval') {
+        if (canApproveThis) {
+          act += '<button class="success" data-act="approveJob" data-id="' + esc(j.id) + '">✓ Setujui</button>';
+          act += '<button class="ghost" data-act="reviseJob" data-id="' + esc(j.id) + '">Revisi</button>';
+        } else if (isFbTargetClient(j.target)) {
+          act += '<span class="muted" style="font-size:12px" title="Job Facebook hanya boleh disetujui Yogi/Jkowi">🔒 Approve FB: Yogi/Jkowi</span>';
+        }
       }
       if (j.status === 'draft') {
         act += '<button class="ghost" data-act="submitReviewJob" data-id="' + esc(j.id) + '">Ajukan Review</button>';
         act += '<button class="ghost" data-act="retryJob" data-id="' + esc(j.id) + '">Antrekan</button>';
       }
-      if (j.status === 'queued') act += '<button class="ghost" data-act="postJob" data-id="' + esc(j.id) + '">Posting</button>';
+      if (j.status === 'queued') {
+        act += '<button class="ghost" data-act="postJob" data-id="' + esc(j.id) + '">Posting</button>';
+        if (canMeUnapprove()) act += '<button class="ghost" data-act="unapproveJob" data-id="' + esc(j.id) + '">↩ Unapprove</button>';
+      }
       if (j.status === 'dry_run_ok') act += '<button class="ghost" data-act="postJob" data-live="1" data-id="' + esc(j.id) + '">Posting Asli</button>';
       if (j.status === 'failed') act += '<button class="ghost" data-act="retryJob" data-id="' + esc(j.id) + '">Ulangi</button>';
       if (j.status !== 'posting' && j.status !== 'posted') act += '<button class="ghost" data-act="aiReviewJob" data-id="' + esc(j.id) + '">🤖 Cek AI</button>';
@@ -1429,7 +1481,7 @@ function renderJobs() {
       act += '</div>';
 
       return '<tr><td><b>' + esc(j.id) + '</b><br><span class="muted">' + esc(j.file || '') + '</span><br><span class="muted">' +
-        esc(j.title || '') + (j.scheduled_at ? ' · ⏰ ' + esc(new Date(j.scheduled_at).toLocaleString('id-ID')) : '') +
+        esc(j.title || '') + (j.scheduled_at ? ' · ⏰ ' + esc(fmtWib(j.scheduled_at_wib || j.scheduled_at)) : '') +
         (j.thumbnail ? ' · 🖼️' : '') + '</span></td><td>' +
         esc(j.target) + '</td><td>' + badge(j.status) + '</td><td>' + res + '</td><td>' + act + '</td></tr>';
     }).join('') + '</table></div>';
@@ -1493,6 +1545,19 @@ function saveEditJob() {
 
 function approveJob(id) {
   api('/api/jobs/' + encodeURIComponent(id) + '/approve', { method: 'POST' }).then(function (d) {
+    if (d.error) alert('Gagal: ' + d.error);
+    loadJobs(); pollNotifications();
+  });
+}
+
+function unapproveJob(id) {
+  var note = prompt('Alasan mengembalikan job ini ke Pending Approval (opsional):', '');
+  if (note === null) return;
+  api('/api/jobs/' + encodeURIComponent(id) + '/unapprove', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note: note }),
+  }).then(function (d) {
     if (d.error) alert('Gagal: ' + d.error);
     loadJobs(); pollNotifications();
   });
@@ -1953,7 +2018,7 @@ function openDestDetail(destId) {
         ? '<div class="tbl-wrap"><table><tr><th>Judul / File</th><th>Status</th><th>Jadwal</th></tr>' +
           qJobs.map(function (j) {
             return '<tr><td><b>' + esc(j.title || j.file) + '</b><br><span class="muted">' + esc(j.id) + ' · oleh ' + esc(j.created_by || '-') + '</span></td>' +
-              '<td>' + badge(j.status) + '</td><td class="muted">' + (j.scheduled_at ? esc(new Date(j.scheduled_at).toLocaleString('id-ID')) : 'segera') + '</td></tr>';
+              '<td>' + badge(j.status) + '</td><td class="muted">' + (j.scheduled_at ? esc(fmtWib(j.scheduled_at_wib || j.scheduled_at)) : 'segera') + '</td></tr>';
           }).join('') + '</table></div>'
         : '<p class="muted">Tidak ada antrean aktif di channel ini.</p>') + '</div>';
 
@@ -2570,6 +2635,20 @@ function loadContentBank() {
   var qs = [];
   if (tf) qs.push('target=' + encodeURIComponent(tf));
   if (sf) qs.push('status=' + encodeURIComponent(sf));
+  api('/api/content-bank/persib-facts').then(function (pf) {
+    var pfBox = document.getElementById('cbPersibFacts');
+    if (!pfBox) return;
+    if (pf && pf.standings) {
+      var s = pf.standings;
+      pfBox.style.display = 'block';
+      pfBox.innerHTML = '📊 <b>Data Live Persib (' + esc(s.source_name) + ', per ' + esc(s.data_date) + '):</b> Peringkat <b>#' + esc(s.rank) + '</b> · <b>' + esc(s.points) + ' poin</b>' +
+        (s.played != null ? (' · ' + esc(s.played) + ' laga (' + esc(s.wins) + 'M-' + esc(s.draws) + 'S-' + esc(s.losses) + 'K, SG ' + esc(s.gd) + ')') : '') +
+        ' · <a href="' + esc(s.source_url) + '" target="_blank" rel="noopener">Sumber resmi ↗</a>';
+    } else {
+      pfBox.style.display = 'none';
+    }
+  }).catch(function () {});
+
   api('/api/content-bank' + (qs.length ? '?' + qs.join('&') : '')).then(function (d) {
     contentBankCache = d.items || [];
     if (!contentBankCache.length) {
@@ -2577,17 +2656,33 @@ function loadContentBank() {
       return;
     }
     box.innerHTML = contentBankCache.map(function (it) {
+      var confCls = it.confidence === 'tinggi' ? 'b-posted' : (it.confidence === 'rendah' ? 'b-failed' : 'b-queued');
+      var factBadge = it.fact_status === 'verified' ? '<span class="badge b-posted">✓ Fakta Terverifikasi</span>'
+        : (it.fact_status === 'unverified' ? '<span class="badge b-pending_approval">⚠️ Unverified</span>'
+        : (it.fact_status === 'false' ? '<span class="badge b-failed">✕ Fakta Salah</span>' : ''));
+      var srcHtml = it.source_name
+        ? ('<div class="muted" style="margin-top:4px;font-size:12px">📌 Sumber: ' +
+            (it.source_url ? '<a href="' + esc(it.source_url) + '" target="_blank" rel="noopener">' + esc(it.source_name) + ' ↗</a>' : '<b>' + esc(it.source_name) + '</b>') +
+            ' · Riset: ' + esc(it.research_date || '-') + (it.data_date ? (' · Data: ' + esc(it.data_date)) : '') + '</div>')
+        : '<div class="bad" style="margin-top:4px;font-size:12px">⚠️ Sumber tidak spesifik (confidence rendah)</div>';
+      var flagsHtml = (it.flags && it.flags.length)
+        ? '<div class="bad" style="margin-top:4px;font-size:12px">🚩 ' + esc(it.flags.join(' | ')) + '</div>' : '';
+      var rejHtml = it.reject_reason
+        ? '<div class="bad" style="margin-top:4px;font-size:12px"><b>Alasan Ditolak:</b> ' + esc(it.reject_reason) + '</div>' : '';
       return '<div class="card" style="margin:8px 0">' +
         '<div class="row" style="justify-content:space-between">' +
-        '<div><b>' + esc(it.title) + '</b> <span class="badge">' + esc(it.target) + '</span> ' + badge(it.status) + '</div>' +
-        '<span class="muted">' + esc(it.created_by || 'ai') + ' · ' + esc(new Date(it.created_at).toLocaleDateString('id-ID')) + '</span>' +
+        '<div class="row" style="gap:6px"><b>' + esc(it.title) + '</b> <span class="badge">' + esc(it.target) + '</span> ' + badge(it.status) + ' <span class="badge ' + confCls + '">conf: ' + esc(it.confidence || 'sedang') + '</span> ' + factBadge + '</div>' +
+        '<span class="muted">' + esc(it.created_by || 'ai') + ' · ' + esc(fmtWib(it.created_at, true)) + '</span>' +
         '</div>' +
         (it.hook ? '<div style="margin-top:4px"><b>Hook / Thumbnail:</b> ' + esc(it.hook) + '</div>' : '') +
         (it.angle ? '<div style="margin-top:4px">' + esc(it.angle) + '</div>' : '') +
-        (it.why_trending ? '<div class="muted" style="margin-top:4px">🔥 ' + esc(it.why_trending) + (it.source_trend ? ' (' + esc(it.source_trend) + ')' : '') + '</div>' : '') +
+        (it.why_trending ? '<div class="muted" style="margin-top:4px">🔥 ' + esc(it.why_trending) + '</div>' : '') +
+        srcHtml + rejHtml + flagsHtml +
         '<div class="row" style="margin-top:8px">' +
-        (it.status === 'idea' ? '<button class="primary" data-act="cbToTask" data-id="' + esc(it.id) + '">📋 Jadikan Tugas Agen</button>' : '') +
-        (it.status !== 'produced' ? '<button class="ghost" data-act="cbMarkProduced" data-id="' + esc(it.id) + '">✓ Tandai Diproduksi</button>' : '') +
+        ((it.status === 'idea' || it.status === 'unverified') && it.fact_status !== 'false' ? '<button class="success" data-act="cbApprove" data-id="' + esc(it.id) + '">✓ Approve Ide</button>' : '') +
+        (it.status === 'approved' ? '<button class="primary" data-act="cbToTask" data-id="' + esc(it.id) + '">📋 Jadikan Tugas Agen</button>' : '') +
+        (it.status !== 'rejected' && it.status !== 'task' ? '<button class="ghost" data-act="cbReject" data-id="' + esc(it.id) + '">✕ Tolak</button>' : '') +
+        (it.status === 'task' ? '<button class="ghost" data-act="cbMarkProduced" data-id="' + esc(it.id) + '">✓ Tandai Diproduksi</button>' : '') +
         '<button class="danger" data-act="cbDelete" data-id="' + esc(it.id) + '">Hapus</button>' +
         '</div></div>';
     }).join('');
@@ -2598,14 +2693,18 @@ function runAiResearchNow() {
   var msg = document.getElementById('cb-msg');
   var target = document.getElementById('cb-target') ? document.getElementById('cb-target').value : '';
   var topic = document.getElementById('cb-topic') ? document.getElementById('cb-topic').value : '';
-  if (msg) msg.textContent = 'Otak AI sedang meriset Google Trends & analitik internal…';
+  if (msg) msg.textContent = 'Otak AI sedang meriset sumber live (I.League + Google Trends) & memeriksa 7 gerbang kualitas…';
   api('/api/content-bank/research', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ target: target, topic: topic }),
   }).then(function (d) {
     if (d.error) { if (msg) msg.textContent = 'Gagal: ' + d.error; return; }
-    if (msg) msg.textContent = '✓ Selesai! ' + (d.saved ? d.saved.length : 0) + ' ide baru ditambahkan ke Bank Konten.';
+    var rdy = d.ready_count || 0;
+    var unv = d.unverified_count || 0;
+    var rej = (d.rejected || []).length;
+    var dup = (d.duplicates || []).length;
+    if (msg) msg.textContent = '✓ Riset selesai: ' + rdy + ' ide lolos, ' + unv + ' unverified, ' + rej + ' ditolak gerbang kualitas, ' + dup + ' duplikat.';
     loadContentBank();
   }).catch(function (e) { if (msg) msg.textContent = 'Gagal: ' + (e.message || e); });
 }
@@ -2622,14 +2721,93 @@ function addManualContentIdea() {
       title: title,
       hook: document.getElementById('cb-new-hook').value,
       angle: document.getElementById('cb-new-angle').value,
+      source_name: document.getElementById('cb-new-source') ? document.getElementById('cb-new-source').value : '',
+      source_url: document.getElementById('cb-new-url') ? document.getElementById('cb-new-url').value : '',
     }),
   }).then(function (d) {
-    if (d.error) { if (msg) msg.textContent = 'Gagal: ' + d.error; return; }
+    if (d.error) { if (msg) msg.textContent = 'Ditolak/Gagal: ' + d.error; loadContentBank(); return; }
     document.getElementById('cb-new-title').value = '';
     document.getElementById('cb-new-hook').value = '';
     document.getElementById('cb-new-angle').value = '';
-    if (msg) msg.textContent = '✓ Ide ditambahkan.';
+    if (document.getElementById('cb-new-source')) document.getElementById('cb-new-source').value = '';
+    if (document.getElementById('cb-new-url')) document.getElementById('cb-new-url').value = '';
+    if (msg) msg.textContent = '✓ Ide tersimpan (' + (d.item ? d.item.status + ' / conf: ' + d.item.confidence : 'ok') + ').';
     loadContentBank();
+  });
+}
+
+function cbApprove(id) {
+  api('/api/content-bank/' + encodeURIComponent(id) + '/approve', { method: 'POST' }).then(function (d) {
+    if (d.error) { alert('Gagal approve ide: ' + d.error); return; }
+    loadContentBank();
+  });
+}
+
+function cbReject(id) {
+  var reason = prompt('Alasan penolakan ide (WAJIB, mis. fakta salah / duplikat / tidak sesuai brand):', '');
+  if (reason === null) return;
+  if (!reason.trim()) { alert('Alasan penolakan wajib diisi.'); return; }
+  api('/api/content-bank/' + encodeURIComponent(id) + '/reject', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: reason.trim() }),
+  }).then(function (d) {
+    if (d.error) { alert('Gagal: ' + d.error); return; }
+    loadContentBank();
+  });
+}
+
+function loadTokenHealth(live) {
+  var box = document.getElementById('tokenHealthBox');
+  if (!box) return;
+  box.innerHTML = '<p class="muted">' + (live ? 'Sedang menguji live token YT & FB Page…' : 'memuat status kesehatan token…') + '</p>';
+  api('/api/settings/token-health' + (live ? '?live=1' : '')).then(function (d) {
+    if (d.error) { box.innerHTML = '<p class="bad">' + esc(d.error) + '</p>'; return; }
+    var rows = (d.items || []).map(function (it) {
+      var bCls = it.status === 'ok' ? 'b-posted' : (it.status === 'warning' || it.status === 'unknown_age' ? 'b-pending_approval' : 'b-failed');
+      var reauthBtn = (it.platform === 'youtube' && isAdminMe())
+        ? '<button class="ghost" onclick="openQuickYtReauth(\'' + esc(it.id) + '\')">🔑 Re-auth 1-Klik</button>'
+        : '';
+      return '<tr><td><b>' + esc(it.name) + '</b><br><span class="muted"><code>' + esc(it.env_token_key) + '</code></span></td>' +
+        '<td><span class="badge ' + bCls + '">' + esc(it.status) + '</span></td>' +
+        '<td>' + esc(it.message) + (it.token_updated_at ? ('<div class="muted" style="font-size:11px">Update terakhir: ' + esc(fmtWib(it.token_updated_at)) + '</div>') : '') + '</td>' +
+        '<td>' + reauthBtn + '</td></tr>';
+    }).join('');
+    var drv = d.drive_fallback || {};
+    var drvHtml = '<div class="note" style="margin-top:10px"><b>☁️ Google Drive Fallback:</b> ' +
+      (drv.ready
+        ? '<span class="ok">● Siap</span> (' + esc(drv.entries_count) + ' entri di <code>' + esc(drv.manifest_path) + '</code>)'
+        : '<span class="bad">● Belum lengkap</span> — kurang: ' + esc((drv.missing || []).join('; '))) +
+      '</div>';
+    box.innerHTML = '<div class="tbl-wrap"><table><tr><th>Destinasi</th><th>Status</th><th>Detail</th><th>Aksi</th></tr>' + rows + '</table></div>' + drvHtml;
+  }).catch(function (e) { box.innerHTML = '<p class="bad">Gagal: ' + esc(e && e.message || e) + '</p>'; });
+}
+
+function openQuickYtReauth(destId) {
+  var box = document.getElementById('tokenHealthOauthBox');
+  if (!box) return;
+  box.innerHTML = '<p class="muted">membuat URL OAuth Google untuk ' + esc(destId) + '…</p>';
+  api('/api/analytics/yt-auth-url?channel=' + encodeURIComponent(destId)).then(function (d) {
+    if (d.error) { box.innerHTML = '<p class="bad">' + esc(d.error) + '</p>'; return; }
+    box.innerHTML = '<div class="note"><b>Re-auth YouTube (' + esc(destId) + ')</b><br>' +
+      '1. Buka link: <a href="' + esc(d.url) + '" target="_blank" rel="noopener">' + esc(d.url) + '</a><br>' +
+      '2. Tempel URL redirect localhost / nilai <code>code</code>:<br>' +
+      '<input id="thOauthCode" placeholder="http://localhost/?code=..."><button class="primary" onclick="submitQuickYtReauth(\'' + esc(destId) + '\')">Simpan Token Baru</button> <span id="thOauthMsg" class="muted"></span></div>';
+  });
+}
+
+function submitQuickYtReauth(destId) {
+  var raw = (document.getElementById('thOauthCode').value || '').trim();
+  var m = raw.match(/[?&]code=([^&]+)/);
+  var code = m ? decodeURIComponent(m[1]) : raw.replace(/^code=/, '');
+  if (!code) { document.getElementById('thOauthMsg').textContent = 'tempel code dulu'; return; }
+  api('/api/analytics/yt-auth-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: destId, code: code }),
+  }).then(function (d) {
+    document.getElementById('thOauthMsg').textContent = d.ok ? 'Token baru tersimpan ✓' : ('Gagal: ' + (d.error || ''));
+    if (d.ok) loadTokenHealth(false);
   });
 }
 
@@ -2724,8 +2902,7 @@ function runMorningBriefNow(msgElId) {
 
 // ---- Clock & Bootstrap ----
 function tick() {
-  var d = new Date();
-  document.getElementById('clock').textContent = d.toLocaleString('id-ID');
+  document.getElementById('clock').textContent = fmtWib(new Date().toISOString());
 }
 setInterval(tick, 1000);
 tick();
