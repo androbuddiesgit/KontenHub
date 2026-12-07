@@ -117,6 +117,11 @@ test('1. Static syntax & frontend HTML/CSS/JS integrity (6-menu UX)', () => {
     assert.ok(definedFns.has(m[1]), 'Fungsi onclick tidak terdefinisi: ' + m[1]);
   }
   assert.ok(js.includes('/\\.mp4$/i'), 'regex \\.mp4 harus utuh di public/app.js');
+  // Mobile Chat Tim scroll regression checks
+  assert.match(css, /\.chat-main\s*\{[^}]*min-height:\s*0/, '.chat-main wajib memiliki min-height: 0');
+  assert.match(css, /\.chat-messages\s*\{[^}]*min-height:\s*0/, '.chat-messages wajib memiliki min-height: 0');
+  assert.match(css, /\.chat-messages\s*\{[^}]*-webkit-overflow-scrolling:\s*touch/, '.chat-messages wajib memiliki -webkit-overflow-scrolling: touch');
+  assert.match(css, /\.chat-shell\s*\{[^}]*height:\s*74vh;\s*height:\s*74dvh;/, '.chat-shell mobile wajib 74dvh dengan fallback 74vh');
 });
 
 test('2. Public routes accessible & default-deny auth blocks all protected routes', async () => {
