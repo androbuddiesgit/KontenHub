@@ -30,7 +30,7 @@ const {
   logActivity, readActivity,
   aiUsageStats, readKnowledge, saveKnowledge, getDestinationRule, updateDestinationRule,
   listDestinations, getDestination, isValidDestination, createDestination, updateDestination,
-  getAgentProfile, saveAgentProfile, hasFullAccess, canUserApprove, canUserUnapprove, isFacebookTarget, isNonPosterAgent, listApproversForJob,
+  getAgentProfile, saveAgentProfile, hasFullAccess, canUserApprove, canUserRequestRevision, canUserUnapprove, isFacebookTarget, isBloggerTarget, isNonPosterAgent, listApproversForJob,
   listContentBank, addContentBankItems, getContentBankItem, updateContentBankItem, deleteContentBankItem,
   getAiScheduleConfig, saveAiScheduleConfig,
 } = require('./lib/store');
@@ -41,6 +41,9 @@ const {
   resolveYtDest, ytAuthUrl, ytExchangeAuthCode, getTokenHealthReport,
   getAnalytics, fbListComments, fbReplyComment, ytListComments, ytReplyComment,
 } = require('./lib/integrations');
+const {
+  bloggerAuthUrl, bloggerExchangeAuthCode, discoverBloggerBlogs, markdownToHtml,
+} = require('./lib/blogger');
 const { getNextSlots, findSlotConflict, findSimilarThemes } = require('./lib/schedule');
 const { approveJobAction, requestJobRevisionAction, unapproveJobAction, startTelegramPoller } = require('./lib/telegram-bot');
 const {
@@ -177,6 +180,8 @@ route('GET', '/health', (req, res) => {
     fb_page: 'MoodByte (token: ' + (CFG.FB_MOODBYTE_PAGE_TOKEN ? 'ada' : 'belum') + ')',
     yt_askhila: CFG.YT_ASKHILA_REFRESH_TOKEN ? 'ada' : 'belum',
     yt_moodbyte: CFG.YT_MOODBYTE_REFRESH_TOKEN ? 'ada' : 'belum',
+    blogger_teknopedia: CFG.BLOGGER_REFRESH_TOKEN ? 'ada' : 'belum',
+    blogger_blog_id: CFG.BLOGGER_BLOG_ID ? 'ada' : 'belum',
     telegram: getTelegramStatus().configured ? 'ada' : 'belum',
     ai_model: getAiModelConfig().primary,
     drive_fallback: getDriveFallbackStatus().ready ? 'siap' : 'belum lengkap',
@@ -731,36 +736,68 @@ route('POST', '/api/queue', async (req, res, ctx) => {
   if (isNonPosterAgent(ctx.user)) {
     return sendJson(res, 403, { error: ctx.user + ' adalah Analis/QC, bukan poster — tidak dapat membuat job posting' });
   }
-  const body = await readBody(req);
+  const body = await readBody(req, 4 * 1024 * 1024);
   const targets = Array.isArray(body.targets) && body.targets.length
     ? [...new Set(body.targets.map(String))]
     : (body.target ? [String(body.target)] : []);
-  if (!body.file || !targets.length) return sendJson(res, 400, { error: 'file + target wajib' });
+  if (!targets.length) return sendJson(res, 400, { error: 'target wajib dipilih' });
   for (const t of targets) {
     const dest = getDestination(t);
     if (!dest) return sendJson(res, 400, { error: 'target tidak dikenal: ' + t });
     if (dest.active === false) return sendJson(res, 400, { error: 'destinasi sedang diarsipkan/nonaktif: ' + t });
   }
-  try {
-    resolveVideo(body.file);
-  } catch (nasErr) {
-    const drv = lookupDriveFileId(body.file);
-    if (!drv.found || !getDriveFallbackStatus().credentials_configured) {
-      return sendJson(res, 400, { error: String(nasErr.message) });
+  const hasBlogger = targets.some(t => isBloggerTarget(t));
+  const hasVideo = targets.some(t => !isBloggerTarget(t));
+  if (hasBlogger && hasVideo) {
+    return sendJson(res, 400, { error: 'tidak boleh mencampur destinasi Blogger (artikel) dengan destinasi Video (YT/FB) dalam satu job' });
+  }
+
+  let normalizedContent = body.content != null ? String(body.content) : '';
+  if (hasBlogger) {
+    if (body.file && String(body.file).trim()) {
+      return sendJson(res, 400, { error: 'destinasi Blogger hanya menerima artikel teks HTML, bukan file video' });
+    }
+    if (!normalizedContent.trim() && body.markdown && String(body.markdown).trim()) {
+      normalizedContent = markdownToHtml(String(body.markdown));
+    }
+    if (!body.title || !String(body.title).trim()) {
+      return sendJson(res, 400, { error: 'judul artikel wajib diisi' });
+    }
+    if (!normalizedContent.trim()) {
+      return sendJson(res, 400, { error: 'konten artikel (content HTML / markdown) wajib diisi' });
+    }
+  } else {
+    if (body.job_type === 'article') {
+      return sendJson(res, 400, { error: 'job artikel hanya untuk destinasi Blogger (mis. blogger-teknopedia)' });
+    }
+    if (!body.file) return sendJson(res, 400, { error: 'file + target wajib untuk destinasi video' });
+    try {
+      resolveVideo(body.file);
+    } catch (nasErr) {
+      const drv = lookupDriveFileId(body.file);
+      if (!drv.found || !getDriveFallbackStatus().credentials_configured) {
+        return sendJson(res, 400, { error: String(nasErr.message) });
+      }
+    }
+    if (body.thumbnail) {
+      try { resolveThumbnail(body.thumbnail); } catch (e) { return sendJson(res, 400, { error: String(e.message) }); }
     }
   }
-  if (body.thumbnail) {
-    try { resolveThumbnail(body.thumbnail); } catch (e) { return sendJson(res, 400, { error: String(e.message) }); }
-  }
+
   let schedIso = null;
-  if (body.scheduled_at != null && body.scheduled_at !== '') {
-    const d = new Date(body.scheduled_at);
+  const rawSched = body.scheduled_at != null && body.scheduled_at !== '' ? body.scheduled_at : body.publish_date;
+  if (rawSched != null && rawSched !== '') {
+    const d = new Date(rawSched);
     if (isNaN(d.getTime())) return sendJson(res, 400, { error: 'format scheduled_at tidak valid' });
     schedIso = d.toISOString();
   }
-  const initialStatus = ['draft', 'pending_approval', 'queued'].includes(body.initial_status)
+  // Alur Blogger wajib pending_approval (atau draft) — tidak boleh auto-publish tanpa approve
+  let initialStatus = ['draft', 'pending_approval', 'queued'].includes(body.initial_status)
     ? body.initial_status
-    : 'queued';
+    : (hasBlogger ? 'pending_approval' : 'queued');
+  if (hasBlogger && initialStatus === 'queued') {
+    initialStatus = 'pending_approval';
+  }
 
   const existing = listJobs();
   const created = [];
@@ -768,10 +805,12 @@ route('POST', '/api/queue', async (req, res, ctx) => {
   const allWarnings = [];
   for (const t of targets) {
     if (initialStatus !== 'draft') {
-      const dup = existing.find(j => j.file === body.file && j.target === t && ['queued', 'posting', 'pending_approval'].includes(j.status));
+      const dup = hasBlogger
+        ? existing.find(j => j.target === t && String(j.title || '').toLowerCase().trim() === String(body.title || '').toLowerCase().trim() && ['queued', 'posting', 'pending_approval'].includes(j.status))
+        : existing.find(j => j.file === body.file && j.target === t && ['queued', 'posting', 'pending_approval'].includes(j.status));
       if (dup) {
         if (targets.length === 1) {
-          return sendJson(res, 409, { error: 'job untuk video+target ini sudah ada: ' + dup.id + ' (' + dup.status + ')', job: dup });
+          return sendJson(res, 409, { error: (hasBlogger ? 'artikel dengan judul ini sudah ada: ' : 'job untuk video+target ini sudah ada: ') + dup.id + ' (' + dup.status + ')', job: dup });
         }
         skipped.push({ target: t, reason: 'sudah ada: ' + dup.id + ' (' + dup.status + ')' });
         continue;
@@ -795,15 +834,25 @@ route('POST', '/api/queue', async (req, res, ctx) => {
       }
     }
     const rule = getDestinationRule(t);
-    const targetWarnings = findSimilarThemes(t, body.title || '', body.file, schedIso);
+    const targetWarnings = findSimilarThemes(t, body.title || '', hasBlogger ? '' : body.file, schedIso);
     for (const w of targetWarnings) allWarnings.push(Object.assign({ target: t }, w));
 
-    const perTarget = Object.assign({}, body, {
-      target: t,
-      privacyStatus: body.privacyStatus || rule.privacy_default || 'public',
-      isShort: typeof body.isShort === 'boolean' ? body.isShort : !!rule.is_short_default,
-    });
-    if (rule.platform === 'facebook') delete perTarget.thumbnail;
+    const perTarget = hasBlogger
+      ? Object.assign({}, body, {
+          target: t,
+          job_type: 'article',
+          content: normalizedContent,
+          scheduled_at: schedIso || undefined,
+          publish_date: schedIso || undefined,
+        })
+      : Object.assign({}, body, {
+          target: t,
+          job_type: 'video',
+          privacyStatus: body.privacyStatus || rule.privacy_default || 'public',
+          isShort: typeof body.isShort === 'boolean' ? body.isShort : !!rule.is_short_default,
+        });
+    if (rule.platform === 'facebook' || rule.platform === 'blogger') delete perTarget.thumbnail;
+    if (rule.platform === 'blogger') delete perTarget.file;
     let nj;
     try { nj = addJob(perTarget, ctx.user, initialStatus); } catch (e) {
       return sendJson(res, 400, { error: String(e.message) });
@@ -917,6 +966,9 @@ function assertCanApproveOrReview(user, job, actionName) {
   if (job && isFacebookTarget(job.target)) {
     return 'job Facebook (' + job.target + ') hanya boleh disetujui/direview oleh yogi atau jkowi; akun "' + user + '" tidak berwenang';
   }
+  if (job && isBloggerTarget(job.target)) {
+    return 'job Blogger (' + job.target + ') hanya boleh disetujui oleh yogi atau jkowi; akun "' + user + '" tidak berwenang (Teddai hanya QC/revisi)';
+  }
   const prof = getAgentProfile(user);
   if (prof.can_approve && job && job.created_by === user && !prof.allow_self_approve) {
     return 'akun ' + user + ' tidak diizinkan self-approve/review job buatan sendiri (minta owner atau aktifkan opsi Self-Approve di Tim & Agen)';
@@ -949,8 +1001,10 @@ route('POST', '/api/jobs/:id/revert', handleUnapproveJob);
 route('POST', '/api/jobs/:id/request-revision', async (req, res, ctx) => {
   const job = getJob(ctx.params.id);
   if (!job) return sendJson(res, 404, { error: 'job tidak ditemukan' });
-  const deny = assertCanApproveOrReview(ctx.user, job, 'meminta revisi');
-  if (deny) return sendJson(res, 403, { error: deny });
+  if (!canUserRequestRevision(ctx.user, job)) {
+    const deny = assertCanApproveOrReview(ctx.user, job, 'meminta revisi');
+    return sendJson(res, 403, { error: deny || 'tidak berwenang meminta revisi' });
+  }
   const body = await readBody(req);
   const updated = requestJobRevisionAction(job, ctx.user, body.note, 'dashboard');
   sendJson(res, 200, { job: updated });
@@ -962,6 +1016,9 @@ route('POST', '/api/jobs/:id/retry', (req, res, ctx) => {
   if (!['failed', 'dry_run_ok', 'draft'].includes(job.status)) {
     return sendJson(res, 409, { error: 'hanya job gagal / dry-run / draft yang bisa dimasukkan antrean' });
   }
+  if (isBloggerTarget(job.target) && job.status === 'draft' && !canUserApprove(ctx.user, job)) {
+    return sendJson(res, 403, { error: 'job Blogger wajib diajukan review (pending_approval) dan disetujui yogi/jkowi terlebih dahulu' });
+  }
   job.status = 'queued';
   job.retry_count = 0;
   delete job.retry_after;
@@ -972,12 +1029,26 @@ route('POST', '/api/jobs/:id/retry', (req, res, ctx) => {
 });
 
 route('POST', '/api/jobs/:id/duplicate', (req, res, ctx) => {
+  if (isNonPosterAgent(ctx.user)) {
+    return sendJson(res, 403, { error: ctx.user + ' adalah Analis/QC, bukan poster' });
+  }
   const job = getJob(ctx.params.id);
   if (!job) return sendJson(res, 404, { error: 'job tidak ditemukan' });
-  const dup = listJobs().find(j => j.file === job.file && j.target === job.target && ['queued', 'posting', 'pending_approval'].includes(j.status));
-  if (dup) return sendJson(res, 409, { error: 'job untuk video+target ini sudah ada: ' + dup.id + ' (' + dup.status + ')', job: dup });
+  const isArt = job.job_type === 'article' || isBloggerTarget(job.target);
+  const dup = isArt
+    ? listJobs().find(j => j.target === job.target && String(j.title || '') === String(job.title || '') && ['queued', 'posting', 'pending_approval'].includes(j.status))
+    : listJobs().find(j => j.file === job.file && j.target === job.target && ['queued', 'posting', 'pending_approval'].includes(j.status));
+  if (dup) return sendJson(res, 409, { error: 'job serupa sudah ada di antrean: ' + dup.id + ' (' + dup.status + ')', job: dup });
   const rule = getDestinationRule(job.target);
-  const copy = addJob({
+  const copy = addJob(isArt ? {
+    job_type: 'article',
+    target: job.target,
+    title: job.title,
+    content: job.content,
+    labels: job.labels,
+    is_draft: !!job.is_draft,
+    dry_run: false,
+  } : {
     file: job.file,
     target: job.target,
     title: job.title,
@@ -988,7 +1059,7 @@ route('POST', '/api/jobs/:id/duplicate', (req, res, ctx) => {
     isShort: job.isShort,
     thumbnail: job.thumbnail,
     dry_run: false,
-  }, ctx.user, 'queued');
+  }, ctx.user, isArt ? 'pending_approval' : 'queued');
   logActivity(ctx.user, 'job_created', copy.id + ' / duplikat dari ' + job.id);
   sendJson(res, 201, { job: copy });
 });
@@ -1521,7 +1592,45 @@ route('POST', '/api/settings/ai-schedule', async (req, res, ctx) => {
   });
 });
 
-// Monitor Kesehatan Token (YT Testing Mode 7 hari + FB Page + status Drive fallback)
+// Blogger OAuth 2.0, Blog ID Discovery, & Markdown-to-HTML helper
+route('GET', '/api/blogger/auth-url', (req, res, ctx) => {
+  const channel = ctx.url.searchParams.get('channel') || 'blogger-teknopedia';
+  try {
+    sendJson(res, 200, bloggerAuthUrl(channel));
+  } catch (e) {
+    sendJson(res, e.status || 400, { error: String(e.message) });
+  }
+});
+
+route('POST', '/api/blogger/auth-code', async (req, res, ctx) => {
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa memperbarui token Blogger' });
+  const body = await readBody(req);
+  try {
+    const out = await bloggerExchangeAuthCode(body.channel || 'blogger-teknopedia', body.code);
+    logActivity(ctx.user, 'blogger_reauth', out.channel + (out.blog_id ? (' blog=' + out.blog_id) : ''));
+    sendJson(res, 200, out);
+  } catch (e) {
+    sendJson(res, e.status || 400, { error: String(e.message) });
+  }
+});
+
+route('GET', '/api/blogger/blogs', async (req, res, ctx) => {
+  const channel = ctx.url.searchParams.get('channel') || 'blogger-teknopedia';
+  try {
+    const out = await discoverBloggerBlogs(channel);
+    sendJson(res, 200, out);
+  } catch (e) {
+    sendJson(res, 502, { error: String((e && e.message) || e) });
+  }
+});
+
+route('POST', '/api/blogger/md-to-html', async (req, res) => {
+  const body = await readBody(req, 2 * 1024 * 1024);
+  const md = String(body.markdown || body.text || '');
+  sendJson(res, 200, { html: markdownToHtml(md) });
+});
+
+// Monitor Kesehatan Token (YT Testing Mode 7 hari + Blogger Testing Mode 7 hari + FB Page + status Drive fallback)
 route('GET', '/api/settings/token-health', async (req, res, ctx) => {
   const live = ctx.url.searchParams.get('live') === '1';
   const report = await getTokenHealthReport(live);

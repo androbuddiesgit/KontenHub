@@ -110,14 +110,25 @@ function isFbTargetClient(target) {
   return t.indexOf('fb-') === 0;
 }
 
+function isBloggerTargetClient(target) {
+  var t = String(target || '').toLowerCase();
+  var d = destinationsCache.find(function (x) { return x.id === t; });
+  if (d) return d.platform === 'blogger';
+  return t.indexOf('blogger-') === 0;
+}
+
 function canMeApproveJob(j) {
   if (!j) return false;
-  if (isFbTargetClient(j.target)) {
+  if (isFbTargetClient(j.target) || isBloggerTargetClient(j.target)) {
     return meUser === 'yogi' || meUser === 'jkowi';
   }
   if (isAdminMe()) return true;
-  if (meUser === 'vigay' && !isFbTargetClient(j.target) && j.created_by === 'vigay') return true;
+  if (meUser === 'vigay' && !isFbTargetClient(j.target) && !isBloggerTargetClient(j.target) && j.created_by === 'vigay') return true;
   return !!(mePerms.can_approve && (mePerms.allow_self_approve || j.created_by !== meUser));
+}
+
+function canMeRequestRevision(j) {
+  return meUser === 'teddai' || canMeApproveJob(j);
 }
 
 function canMeUnapprove() {
@@ -126,12 +137,12 @@ function canMeUnapprove() {
 
 function badge(s) {
   var labels = {
-    draft: 'draft', pending_approval: 'review', queued: 'antre', posted: 'posted',
+    draft: 'draft', pending_approval: 'review', queued: 'antre', posted: 'posted', posted_unverified: 'unverified!',
     failed: 'gagal', dry_run_ok: 'dry run ok', posting: 'posting…',
     ready: 'Siap Tayang', revision: 'Butuh Revisi', archive: 'Arsip', raw: 'Belum ditandai',
     idea: 'idea', approved: 'approved', task: 'task', unverified: 'unverified', rejected: 'rejected',
   };
-  var clsMap = { dry_run_ok: 'b-dry', approved: 'b-posted', task: 'b-queued', unverified: 'b-pending_approval', rejected: 'b-failed' };
+  var clsMap = { dry_run_ok: 'b-dry', posted_unverified: 'b-failed', approved: 'b-posted', task: 'b-queued', unverified: 'b-pending_approval', rejected: 'b-failed' };
   var cls = clsMap[s] || ('b-' + String(s || '').replace(/[^a-z0-9_]/gi, ''));
   return '<span class="badge ' + cls + '">' + esc(labels[s] || s) + '</span>';
 }
@@ -1237,10 +1248,15 @@ function onTargetChange() {
   var ts = getSelectedTargets();
   var destMap = {};
   destinationsCache.forEach(function (d) { destMap[d.id] = d; });
-  var hasYT = ts.some(function (t) { return destMap[t] ? destMap[t].platform === 'youtube' : t.indexOf('yt-') === 0; });
-  var hasFB = ts.some(function (t) { return destMap[t] ? destMap[t].platform === 'facebook' : t.indexOf('fb-') === 0; });
+  var hasBlogger = ts.some(function (t) { return destMap[t] ? destMap[t].platform === 'blogger' : t.indexOf('blogger-') === 0; });
+  var hasYT = !hasBlogger && ts.some(function (t) { return destMap[t] ? destMap[t].platform === 'youtube' : t.indexOf('yt-') === 0; });
+  var hasFB = !hasBlogger && ts.some(function (t) { return destMap[t] ? destMap[t].platform === 'facebook' : t.indexOf('fb-') === 0; });
   document.getElementById('ytFields').classList.toggle('hidden', !hasYT);
   document.getElementById('fbNote').classList.toggle('hidden', !hasFB);
+  var bf = document.getElementById('bloggerFields'); if (bf) bf.classList.toggle('hidden', !hasBlogger);
+  var vw = document.getElementById('videoFileWrap'); if (vw) vw.classList.toggle('hidden', hasBlogger);
+  var cw = document.getElementById('videoCaptionWrap'); if (cw) cw.classList.toggle('hidden', hasBlogger);
+  var btnQ = document.getElementById('btnCreateQueued'); if (btnQ) btnQ.classList.toggle('hidden', hasBlogger);
   var primaryTarget = ts[0] || (destinationsCache[0] && destinationsCache[0].id) || 'fb-moodbyte';
   var rules = knowledgeCache && knowledgeCache.destination_rules;
   var r = destMap[primaryTarget] || (rules && rules[primaryTarget]);
@@ -1252,12 +1268,68 @@ function onTargetChange() {
   }
   var hint = document.getElementById('destRuleHint');
   if (hint) {
+    var daysNote = (r && Array.isArray(r.schedule_days_wib) && r.schedule_days_wib.length)
+      ? (' (' + r.schedule_days_wib.map(function (n) { return ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'][n] || n; }).join('/') + ')')
+      : '';
     hint.textContent = r
-      ? ('Rule ' + primaryTarget + ': ' + (r.language === 'id' ? 'Indonesia' : 'English') + ' · ' + r.format + ' · slot ' + (r.slots_wib || []).join(', ') + ' WIB')
+      ? ('Rule ' + primaryTarget + ': ' + (r.language === 'id' ? 'Indonesia' : 'English') + ' · ' + r.format + ' · slot ' + (r.slots_wib || []).join(', ') + ' WIB' + daysNote)
       : '';
   }
   loadSlotPicker(primaryTarget);
   schedulePrecheckDebounced();
+}
+
+function sanitizePreviewHtml(html) {
+  return String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+}
+
+function toggleArticlePreview(textareaId, previewId) {
+  var ta = document.getElementById(textareaId);
+  var box = document.getElementById(previewId);
+  if (!ta || !box) return;
+  if (!box.classList.contains('hidden')) {
+    box.classList.add('hidden');
+    return;
+  }
+  box.innerHTML = '<div class="muted" style="margin-bottom:6px;font-size:12px">👁️ Preview Artikel (HTML)</div><div>' + (sanitizePreviewHtml(ta.value) || '<p class="muted">(konten kosong)</p>') + '</div>';
+  box.classList.remove('hidden');
+}
+
+function importArticleFile(input, contentId, titleId, msgId) {
+  var file = input.files && input.files[0];
+  if (!file) return;
+  var msg = document.getElementById(msgId);
+  if (msg) msg.textContent = 'membaca file ' + file.name + '…';
+  var reader = new FileReader();
+  reader.onload = function () {
+    var raw = String(reader.result || '');
+    var isMd = /\.(md|markdown|txt)$/i.test(file.name);
+    if (isMd) {
+      var h1 = raw.match(/^#\s+(.+)$/m);
+      var tEl = document.getElementById(titleId);
+      if (h1 && tEl && !tEl.value.trim()) tEl.value = h1[1].trim();
+      api('/api/blogger/md-to-html', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ markdown: raw }),
+      }).then(function (d) {
+        if (d.html != null) {
+          document.getElementById(contentId).value = d.html;
+          if (msg) msg.textContent = '✓ ' + file.name + ' dikonversi ke HTML.';
+        } else if (msg) {
+          msg.textContent = d.error || 'gagal konversi Markdown';
+        }
+      });
+    } else {
+      document.getElementById(contentId).value = raw;
+      if (msg) msg.textContent = '✓ ' + file.name + ' dimuat sebagai HTML.';
+    }
+    input.value = '';
+  };
+  reader.readAsText(file);
 }
 
 function loadSlotPicker(target) {
@@ -1369,8 +1441,21 @@ function insertTemplateIntoForm() {
 function createJob(initialStatus) {
   var ts = getSelectedTargets();
   if (!ts.length) { document.getElementById('cmsg').textContent = 'pilih minimal 1 target'; return; }
+  var hasBlogger = ts.some(function (t) { return isBloggerTargetClient(t); });
   var sched = document.getElementById('f-sched').value;
-  var body = {
+  var schedIso = sched ? new Date(sched + ':00+07:00').toISOString() : undefined;
+  var body = hasBlogger ? {
+    job_type: 'article',
+    targets: ts,
+    title: document.getElementById('f-title').value,
+    content: document.getElementById('f-content').value,
+    labels: (document.getElementById('f-labels').value || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean),
+    is_draft: !!(document.getElementById('f-is-draft') && document.getElementById('f-is-draft').checked),
+    dry_run: document.getElementById('f-dry').checked,
+    scheduled_at: schedIso,
+    initial_status: initialStatus === 'draft' ? 'draft' : 'pending_approval',
+  } : {
+    job_type: 'video',
     file: document.getElementById('f-file').value,
     targets: ts,
     title: document.getElementById('f-title').value,
@@ -1380,7 +1465,7 @@ function createJob(initialStatus) {
     thumbnail: document.getElementById('f-thumb').value || undefined,
     dry_run: document.getElementById('f-dry').checked,
     isShort: document.getElementById('f-short').checked,
-    scheduled_at: sched ? new Date(sched).toISOString() : undefined,
+    scheduled_at: schedIso,
     initial_status: initialStatus || 'queued',
   };
   document.getElementById('cmsg').textContent = 'menyimpan…';
@@ -1456,17 +1541,20 @@ function renderJobs() {
 
       var act = '<div class="row">';
       var canApproveThis = canMeApproveJob(j);
+      var isBloggerJob = j.job_type === 'article' || isBloggerTargetClient(j.target);
       if (j.status === 'pending_approval') {
         if (canApproveThis) {
           act += '<button class="success" data-act="approveJob" data-id="' + esc(j.id) + '">✓ Setujui</button>';
           act += '<button class="ghost" data-act="reviseJob" data-id="' + esc(j.id) + '">Revisi</button>';
-        } else if (isFbTargetClient(j.target)) {
-          act += '<span class="muted" style="font-size:12px" title="Job Facebook hanya boleh disetujui Yogi/Jkowi">🔒 Approve FB: Yogi/Jkowi</span>';
+        } else {
+          if (isFbTargetClient(j.target)) act += '<span class="muted" style="font-size:12px" title="Job Facebook hanya boleh disetujui Yogi/Jkowi">🔒 Approve FB: Yogi/Jkowi</span>';
+          else if (isBloggerJob) act += '<span class="muted" style="font-size:12px" title="Job Blogger hanya boleh disetujui Yogi/Jkowi">🔒 Approve Blogger: Yogi/Jkowi</span>';
+          if (canMeRequestRevision(j)) act += '<button class="ghost" data-act="reviseJob" data-id="' + esc(j.id) + '">📝 Catatan QC / Revisi</button>';
         }
       }
       if (j.status === 'draft') {
         act += '<button class="ghost" data-act="submitReviewJob" data-id="' + esc(j.id) + '">Ajukan Review</button>';
-        act += '<button class="ghost" data-act="retryJob" data-id="' + esc(j.id) + '">Antrekan</button>';
+        if (!isBloggerJob || canApproveThis) act += '<button class="ghost" data-act="retryJob" data-id="' + esc(j.id) + '">Antrekan</button>';
       }
       if (j.status === 'queued') {
         act += '<button class="ghost" data-act="postJob" data-id="' + esc(j.id) + '">Posting</button>';
@@ -1474,13 +1562,16 @@ function renderJobs() {
       }
       if (j.status === 'dry_run_ok') act += '<button class="ghost" data-act="postJob" data-live="1" data-id="' + esc(j.id) + '">Posting Asli</button>';
       if (j.status === 'failed') act += '<button class="ghost" data-act="retryJob" data-id="' + esc(j.id) + '">Ulangi</button>';
-      if (j.status !== 'posting' && j.status !== 'posted') act += '<button class="ghost" data-act="aiReviewJob" data-id="' + esc(j.id) + '">🤖 Cek AI</button>';
+      if (j.status !== 'posting' && j.status !== 'posted' && !isBloggerJob) act += '<button class="ghost" data-act="aiReviewJob" data-id="' + esc(j.id) + '">🤖 Cek AI</button>';
       if (j.status !== 'posting' && j.status !== 'posted') act += '<button class="ghost" data-act="editJob" data-id="' + esc(j.id) + '">Edit</button>';
       act += '<button class="ghost" data-act="duplicateJob" data-id="' + esc(j.id) + '">Duplikat</button>';
       if (j.status !== 'posting') act += '<button class="danger" data-act="deleteJob" data-id="' + esc(j.id) + '">Hapus</button>';
       act += '</div>';
 
-      return '<tr><td><b>' + esc(j.id) + '</b><br><span class="muted">' + esc(j.file || '') + '</span><br><span class="muted">' +
+      var subLine = isBloggerJob
+        ? ('📝 Artikel Blogger' + (j.is_draft ? ' (Draf)' : '') + ((j.labels && j.labels.length) ? (' · ' + j.labels.join(', ')) : ''))
+        : (j.file || '');
+      return '<tr><td><b>' + esc(j.id) + '</b><br><span class="muted">' + esc(subLine) + '</span><br><span class="muted">' +
         esc(j.title || '') + (j.scheduled_at ? ' · ⏰ ' + esc(fmtWib(j.scheduled_at_wib || j.scheduled_at)) : '') +
         (j.thumbnail ? ' · 🖼️' : '') + '</span></td><td>' +
         esc(j.target) + '</td><td>' + badge(j.status) + '</td><td>' + res + '</td><td>' + act + '</td></tr>';
@@ -1502,14 +1593,22 @@ function openEditJob(id) {
   document.getElementById('ej-thumb').value = j.thumbnail || '';
   document.getElementById('ej-sched').value = j.scheduled_at ? fmtDatetimeLocal(new Date(j.scheduled_at)) : '';
   document.getElementById('ej-dry').checked = !!j.dry_run;
-  var dest = destinationsCache.find(function (d) { return d.id === j.target; });
-  var isFb = dest ? dest.platform === 'facebook' : String(j.target || '').indexOf('fb-') === 0;
-  document.getElementById('ej-yt-fields').classList.toggle('hidden', isFb);
+  var isBlogger = j.job_type === 'article' || isBloggerTargetClient(j.target);
+  var isFb = isFbTargetClient(j.target);
+  document.getElementById('ej-yt-fields').classList.toggle('hidden', isFb || isBlogger);
+  var ejVc = document.getElementById('ej-video-caption-wrap'); if (ejVc) ejVc.classList.toggle('hidden', isBlogger);
+  var ejBf = document.getElementById('ej-blogger-fields'); if (ejBf) ejBf.classList.toggle('hidden', !isBlogger);
+  if (isBlogger) {
+    document.getElementById('ej-content').value = j.content || '';
+    document.getElementById('ej-labels').value = (j.labels || []).join(', ');
+    document.getElementById('ej-is-draft').checked = !!j.is_draft;
+    var ejAp = document.getElementById('ej-article-preview'); if (ejAp) ejAp.classList.add('hidden');
+  }
   var ejBrief = document.getElementById('ej-ai-brief'); if (ejBrief) ejBrief.value = '';
   var ejAiMsg = document.getElementById('ej-ai-msg'); if (ejAiMsg) ejAiMsg.textContent = '';
   var ejThMsg = document.getElementById('ej-thumb-msg'); if (ejThMsg) ejThMsg.textContent = '';
   var ejThHook = document.getElementById('ej-thumb-hook'); if (ejThHook) ejThHook.value = '';
-  updateThumbPreview('ej-thumb', 'ej-thumb-preview');
+  if (!isBlogger) updateThumbPreview('ej-thumb', 'ej-thumb-preview');
   document.getElementById('ej-msg').textContent = '';
   document.getElementById('editJobCard').classList.remove('hidden');
   document.getElementById('editJobCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1521,15 +1620,25 @@ function closeEditJob() {
 
 function saveEditJob() {
   var id = document.getElementById('ej-id').value;
+  var target = document.getElementById('ej-target') ? document.getElementById('ej-target').value : '';
+  var isBlogger = isBloggerTargetClient(target);
   var sched = document.getElementById('ej-sched').value;
-  var body = {
+  var schedIso = sched ? new Date(sched + ':00+07:00').toISOString() : '';
+  var body = isBlogger ? {
+    title: document.getElementById('ej-title').value,
+    content: document.getElementById('ej-content').value,
+    labels: (document.getElementById('ej-labels').value || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean),
+    is_draft: document.getElementById('ej-is-draft').checked,
+    scheduled_at: schedIso,
+    dry_run: document.getElementById('ej-dry').checked,
+  } : {
     title: document.getElementById('ej-title').value,
     caption: document.getElementById('ej-caption').value,
     tags: document.getElementById('ej-tags').value.split(',').map(function (s) { return s.trim(); }).filter(Boolean),
     privacyStatus: document.getElementById('ej-privacy').value,
     isShort: document.getElementById('ej-short').checked,
     thumbnail: document.getElementById('ej-thumb').value || '',
-    scheduled_at: sched ? new Date(sched).toISOString() : '',
+    scheduled_at: schedIso,
     dry_run: document.getElementById('ej-dry').checked,
   };
   document.getElementById('ej-msg').textContent = 'menyimpan…';
@@ -1879,7 +1988,7 @@ function loadDestinations() {
     if (!destinationsCache.length) { grid.innerHTML = '<p class="muted">Belum ada channel / page.</p>'; return; }
     grid.innerHTML = destinationsCache.map(function (c) {
       var st = c.stats || {};
-      var platIco = c.platform === 'facebook' ? '📘 FB Page' : '▶️ YouTube';
+      var platIco = c.platform === 'facebook' ? '📘 FB Page' : (c.platform === 'blogger' ? '📝 Blogger' : '▶️ YouTube');
       var tokBadge = c.has_token ? '<span class="ok" style="font-size:12px">● Token OK</span>' : '<span class="bad" style="font-size:12px">● Token Belum</span>';
       var slotTxt = c.next_free_slot ? ('Slot berikut: ' + c.next_free_slot.label) : '—';
       return '<div class="entity-card' + (c.active === false ? ' inactive' : '') + '" data-act="openDestDetail" data-dest="' + esc(c.id) + '">' +
@@ -1985,14 +2094,16 @@ function openDestDetail(destId) {
 
     var h = '<div class="card">' +
       '<div class="row" style="justify-content:space-between;margin-bottom:8px">' +
-      '<div class="row"><button class="ghost" onclick="closeDestDetail()">← Semua Channel &amp; Page</button><h2 style="margin:0">' + esc(c.name) + '</h2><span class="badge">' + (c.platform === 'facebook' ? '📘 FB Page' : '▶️ YouTube') + '</span></div>' +
+      '<div class="row"><button class="ghost" onclick="closeDestDetail()">← Semua Channel &amp; Page</button><h2 style="margin:0">' + esc(c.name) + '</h2><span class="badge">' + (c.platform === 'facebook' ? '📘 FB Page' : (c.platform === 'blogger' ? '📝 Blogger' : '▶️ YouTube')) + '</span></div>' +
       '<div class="row">' +
       '<button class="primary" data-act="createJobForDest" data-dest="' + esc(c.id) + '">＋ Buat Job Channel Ini</button>' +
       (isOwner && c.platform === 'youtube' ? '<button class="ghost" onclick="destYtOauth(\'' + esc(c.id) + '\')">🔑 Hubungkan / Re-auth YT</button>' : '') +
+      (isOwner && c.platform === 'blogger' ? '<button class="ghost" onclick="destBloggerOauth(\'' + esc(c.id) + '\')">🔑 Hubungkan / Re-auth Blogger</button>' : '') +
       '</div></div>' +
       '<div class="muted">ID: <code>' + esc(c.id) + '</code> · Env Token: <code>' + esc(c.env_token_key) + '</code> ' +
       (c.has_token ? '<span class="ok">● Aktif</span>' : '<span class="bad">● Belum diset</span>') +
       (c.page_id ? (' · Page ID: <code>' + esc(c.page_id) + '</code>') : '') +
+      (c.blog_domain ? (' · Blog: <code>' + esc(c.blog_domain) + '</code> (ID: <code>' + esc(c.blog_id || 'belum discovery') + '</code>)') : '') +
       ' · PIC: <b>' + esc(c.owner_agent || '-') + '</b> · Bahasa: <b>' + (c.language === 'id' ? 'Indonesia' : 'English') + '</b></div>' +
       (c.description ? '<p style="margin:8px 0 0;font-size:14px">' + esc(c.description) + '</p>' : '') +
       '<div id="destOauthBox" style="margin-top:8px"></div>' +
@@ -2055,6 +2166,36 @@ function openDestDetail(destId) {
       '</div>';
 
     box.innerHTML = h;
+  });
+}
+
+function destBloggerOauth(destId) {
+  var box = document.getElementById('destOauthBox');
+  if (!box) return;
+  box.innerHTML = '<p class="muted">membuat URL OAuth Google Blogger…</p>';
+  api('/api/blogger/auth-url?channel=' + encodeURIComponent(destId)).then(function (d) {
+    if (d.error) { box.innerHTML = '<p class="bad">' + esc(d.error) + '</p>'; return; }
+    box.innerHTML = '<div class="note"><b>Hubungkan OAuth Blogger (' + esc(destId) + ')</b><br>' +
+      '1. Buka link ini &amp; login akun pemilik blog (<code>yogihermawan1710@gmail.com</code>):<br><a href="' + esc(d.url) + '" target="_blank" rel="noopener">' + esc(d.url) + '</a><br>' +
+      '<div style="margin-top:6px">2. Tempel URL redirect localhost (atau nilai <code>code</code>) — Blog ID akan ditemukan otomatis:<br>' +
+      '<input id="destBloggerCode" placeholder="http://localhost/?code=..."><button class="primary" onclick="submitDestBloggerOauth(\'' + esc(destId) + '\')">Simpan Token &amp; Discover Blog</button> <span id="destBloggerMsg" class="muted"></span></div></div>';
+  });
+}
+
+function submitDestBloggerOauth(destId) {
+  var raw = (document.getElementById('destBloggerCode').value || '').trim();
+  var m = raw.match(/[?&]code=([^&]+)/);
+  var code = m ? decodeURIComponent(m[1]) : raw.replace(/^code=/, '');
+  if (!code) { document.getElementById('destBloggerMsg').textContent = 'tempel dulu code-nya'; return; }
+  api('/api/blogger/auth-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: destId, code: code }),
+  }).then(function (d) {
+    document.getElementById('destBloggerMsg').textContent = d.ok
+      ? ('Token tersimpan ✓' + (d.blog_id ? (' · Blog ID: ' + d.blog_id) : ''))
+      : ('Gagal: ' + (d.error || ''));
+    if (d.ok) { loadDestinations(); openDestDetail(destId); }
   });
 }
 
@@ -2765,22 +2906,57 @@ function loadTokenHealth(live) {
     if (d.error) { box.innerHTML = '<p class="bad">' + esc(d.error) + '</p>'; return; }
     var rows = (d.items || []).map(function (it) {
       var bCls = it.status === 'ok' ? 'b-posted' : (it.status === 'warning' || it.status === 'unknown_age' ? 'b-pending_approval' : 'b-failed');
-      var reauthBtn = (it.platform === 'youtube' && isAdminMe())
-        ? '<button class="ghost" onclick="openQuickYtReauth(\'' + esc(it.id) + '\')">🔑 Re-auth 1-Klik</button>'
-        : '';
-      return '<tr><td><b>' + esc(it.name) + '</b><br><span class="muted"><code>' + esc(it.env_token_key) + '</code></span></td>' +
+      var reauthBtn = '';
+      if (it.platform === 'youtube' && isAdminMe()) {
+        reauthBtn = '<button class="ghost" onclick="openQuickYtReauth(\'' + esc(it.id) + '\')">🔑 Re-auth 1-Klik</button>';
+      } else if (it.platform === 'blogger' && isAdminMe()) {
+        reauthBtn = '<button class="ghost" onclick="openQuickBloggerReauth(\'' + esc(it.id) + '\')">🔑 Re-auth Blogger</button>';
+      }
+      var extraMeta = it.blog_id ? (' · Blog ID: <code>' + esc(it.blog_id) + '</code>') : '';
+      return '<tr><td><b>' + esc(it.name) + '</b><br><span class="muted"><code>' + esc(it.env_token_key) + '</code>' + extraMeta + '</span></td>' +
         '<td><span class="badge ' + bCls + '">' + esc(it.status) + '</span></td>' +
         '<td>' + esc(it.message) + (it.token_updated_at ? ('<div class="muted" style="font-size:11px">Update terakhir: ' + esc(fmtWib(it.token_updated_at)) + '</div>') : '') + '</td>' +
         '<td>' + reauthBtn + '</td></tr>';
     }).join('');
+    var testNote = '<div class="muted" style="margin-top:8px;font-size:12px">⚠️ <b>Catatan Google OAuth Testing Mode:</b> Selama OAuth Consent Screen di Google Cloud Console berstatus <i>Testing</i>, refresh token YouTube &amp; Blogger kedaluwarsa tiap <b>7 hari</b> (KontenHub memberi peringatan 2 hari sebelumnya). Jika app di-<b>Publish</b> / diverifikasi di GCP Console, refresh token menjadi tahan lama tanpa perlu re-auth mingguan.</div>';
     var drv = d.drive_fallback || {};
     var drvHtml = '<div class="note" style="margin-top:10px"><b>☁️ Google Drive Fallback:</b> ' +
       (drv.ready
         ? '<span class="ok">● Siap</span> (' + esc(drv.entries_count) + ' entri di <code>' + esc(drv.manifest_path) + '</code>)'
         : '<span class="bad">● Belum lengkap</span> — kurang: ' + esc((drv.missing || []).join('; '))) +
       '</div>';
-    box.innerHTML = '<div class="tbl-wrap"><table><tr><th>Destinasi</th><th>Status</th><th>Detail</th><th>Aksi</th></tr>' + rows + '</table></div>' + drvHtml;
+    box.innerHTML = '<div class="tbl-wrap"><table><tr><th>Destinasi</th><th>Status</th><th>Detail</th><th>Aksi</th></tr>' + rows + '</table></div>' + testNote + drvHtml;
   }).catch(function (e) { box.innerHTML = '<p class="bad">Gagal: ' + esc(e && e.message || e) + '</p>'; });
+}
+
+function openQuickBloggerReauth(destId) {
+  var box = document.getElementById('tokenHealthOauthBox');
+  if (!box) return;
+  box.innerHTML = '<p class="muted">membuat URL OAuth Google Blogger untuk ' + esc(destId) + '…</p>';
+  api('/api/blogger/auth-url?channel=' + encodeURIComponent(destId)).then(function (d) {
+    if (d.error) { box.innerHTML = '<p class="bad">' + esc(d.error) + '</p>'; return; }
+    box.innerHTML = '<div class="note"><b>Re-auth Blogger (' + esc(destId) + ')</b><br>' +
+      '1. Buka link &amp; login akun pemilik blog (<code>yogihermawan1710@gmail.com</code>): <a href="' + esc(d.url) + '" target="_blank" rel="noopener">' + esc(d.url) + '</a><br>' +
+      '2. Tempel URL redirect localhost / nilai <code>code</code>:<br>' +
+      '<input id="thBloggerCode" placeholder="http://localhost/?code=..."><button class="primary" onclick="submitQuickBloggerReauth(\'' + esc(destId) + '\')">Simpan Token &amp; Discover Blog</button> <span id="thBloggerMsg" class="muted"></span></div>';
+  });
+}
+
+function submitQuickBloggerReauth(destId) {
+  var raw = (document.getElementById('thBloggerCode').value || '').trim();
+  var m = raw.match(/[?&]code=([^&]+)/);
+  var code = m ? decodeURIComponent(m[1]) : raw.replace(/^code=/, '');
+  if (!code) { document.getElementById('thBloggerMsg').textContent = 'tempel code dulu'; return; }
+  api('/api/blogger/auth-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: destId, code: code }),
+  }).then(function (d) {
+    document.getElementById('thBloggerMsg').textContent = d.ok
+      ? ('Token baru tersimpan ✓' + (d.blog_id ? (' · Blog ID: ' + d.blog_id) : ''))
+      : ('Gagal: ' + (d.error || ''));
+    if (d.ok) { loadTokenHealth(false); loadDestinations(); }
+  });
 }
 
 function openQuickYtReauth(destId) {

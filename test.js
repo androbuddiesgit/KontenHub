@@ -86,7 +86,7 @@ test.after(async () => {
 });
 
 test('1. Static syntax & frontend HTML/CSS/JS integrity (6-menu UX)', () => {
-  for (const rel of ['server.js', 'lib/config.js', 'lib/auth.js', 'lib/store.js', 'lib/schedule.js', 'lib/telegram-bot.js', 'lib/integrations.js', 'lib/worker.js', 'public/app.js']) {
+  for (const rel of ['server.js', 'lib/config.js', 'lib/auth.js', 'lib/store.js', 'lib/schedule.js', 'lib/telegram-bot.js', 'lib/integrations.js', 'lib/blogger.js', 'lib/content-gate.js', 'lib/drive-fallback.js', 'lib/ai-tools.js', 'lib/worker.js', 'public/app.js']) {
     const code = fs.readFileSync(path.join(__dirname, rel), 'utf8');
     new vm.Script(code, { filename: rel });
   }
@@ -111,10 +111,12 @@ test('1. Static syntax & frontend HTML/CSS/JS integrity (6-menu UX)', () => {
   for (const m of js.matchAll(/getElementById\('([^']+)'\)/g)) {
     assert.ok(allIds.has(m[1]), 'ID tidak ditemukan di HTML/JS: ' + m[1]);
   }
-  // Semua onclick="fn(" terdefinisi di app.js
+  // Semua onclick/onchange/oninput/onsubmit="fn(" terdefinisi di app.js
   const definedFns = new Set([...js.matchAll(/function\s+([a-zA-Z0-9_]+)\s*\(/g)].map(m => m[1]));
-  for (const m of html.matchAll(/onclick="([a-zA-Z0-9_]+)\(/g)) {
-    assert.ok(definedFns.has(m[1]), 'Fungsi onclick tidak terdefinisi: ' + m[1]);
+  for (const src of [html, js]) {
+    for (const m of src.matchAll(/\bon(?:click|change|input|submit)="([a-zA-Z0-9_]+)\(/g)) {
+      assert.ok(definedFns.has(m[1]), 'Handler inline tidak terdefinisi di app.js: ' + m[1]);
+    }
   }
   assert.ok(js.includes('/\\.mp4$/i'), 'regex \\.mp4 harus utuh di public/app.js');
   // Mobile Chat Tim scroll regression checks
@@ -1619,4 +1621,309 @@ test('19. WIB Timestamps (+07:00), Google Drive Backup Fallback, & Token Health 
   assert.equal(ym.status, 'warning', 'Token YT berumur 6 hari (sisa 1 hari) harus memicu warning');
   assert.ok(thRes.json.alert_count >= 1);
   assert.ok(thRes.json.drive_fallback && typeof thRes.json.drive_fallback.ready === 'boolean');
+});
+
+test('20. Blogger Teknopedia Integration (API v3, Article Jobs, Mon/Wed/Fri 09:53 WIB, Approval/QC, Verification & Token Health)', async () => {
+  const http = require('http');
+  const { executeJob } = require('./lib/worker');
+  const { updateDestination } = require('./lib/store');
+  const { clearBloggerAccess } = require('./lib/blogger');
+
+  const yCookie = (await loginAs('yogi', 'yogi-pass')).cookie;
+  const jCookie = (await loginAs('jkowi', 'jkowi-pass')).cookie;
+  const vCookie = (await loginAs('vigay', 'vigay-pass')).cookie;
+  const tCookie = (await loginAs('teddai', 'teddai-pass')).cookie;
+
+  // 1) Destinasi blogger-teknopedia terdaftar & slot Senin/Rabu/Jumat 09:53 WIB
+  const destsRes = await req('/api/destinations', { cookie: yCookie });
+  assert.equal(destsRes.status, 200);
+  const bDest = destsRes.json.destinations.find(d => d.id === 'blogger-teknopedia');
+  assert.ok(bDest, 'Destinasi blogger-teknopedia wajib ada');
+  assert.equal(bDest.platform, 'blogger');
+  assert.equal(bDest.content_type, 'article');
+  assert.equal(bDest.privacy_default, 'n/a');
+  assert.deepEqual(bDest.slots_wib, ['09:53']);
+  assert.deepEqual(bDest.schedule_days_wib, [1, 3, 5]);
+
+  const slotsRes = await req('/api/schedule/next-slots?target=blogger-teknopedia&count=6', { cookie: yCookie });
+  assert.equal(slotsRes.status, 200);
+  assert.equal(slotsRes.json.slots.length, 6);
+  for (const s of slotsRes.json.slots) {
+    assert.equal(s.wib_time, '09:53');
+    const dow = new Date(s.wib_date + 'T00:00:00Z').getUTCDay();
+    assert.ok([1, 3, 5].includes(dow), 'Slot Blogger harus Senin(1)/Rabu(3)/Jumat(5), dapat dow=' + dow + ' (' + s.wib_date + ')');
+  }
+
+  // 2) Validasi ketat tipe job: artikel tanpa content ditolak, video ke Blogger ditolak, campur target ditolak
+  assert.equal((await req('/api/queue', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: 'blogger-teknopedia', title: 'Tanpa Konten' }),
+  })).status, 400, 'Artikel tanpa content harus ditolak 400');
+
+  assert.equal((await req('/api/queue', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: 'blogger-teknopedia', file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4', title: 'Video ke Blogger' }),
+  })).status, 400, 'Job video ke blogger-teknopedia harus ditolak 400');
+
+  assert.equal((await req('/api/queue', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      targets: ['blogger-teknopedia', 'yt-moodbyte'],
+      title: 'Campur Target',
+      content: '<p>Tes</p>',
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+    }),
+  })).status, 400, 'Campur target Blogger + Video harus ditolak 400');
+
+  assert.equal((await req('/api/queue', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: 'yt-moodbyte', title: 'Video Tanpa File' }),
+  })).status, 400, 'Job video tanpa file harus ditolak 400');
+
+  // 3) Konversi Markdown -> HTML via endpoint + pembuatan job artikel WAJIB masuk pending_approval (walau minta queued!)
+  const mdConv = await req('/api/blogger/md-to-html', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ markdown: '# Apa Itu AI Agent\n\nIni **penjelasan** praktis:\n- Poin 1\n- Poin 2' }),
+  });
+  assert.equal(mdConv.status, 200);
+  assert.ok(mdConv.json.html.includes('<h1>Apa Itu AI Agent</h1>'));
+  assert.ok(mdConv.json.html.includes('<strong>penjelasan</strong>'));
+  assert.ok(mdConv.json.html.includes('<ul>'));
+
+  const artCreate = await req('/api/queue', {
+    method: 'POST', cookie: jCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: 'blogger-teknopedia',
+      title: 'Apa Itu AI Agent — Panduan Pemula',
+      markdown: '## Pengantar\n\nArtikel **AI Agent** untuk pemula.',
+      labels: ['AI', 'Tutorial'],
+      scheduled_at: '2026-12-09T02:53:00.000Z',
+      initial_status: 'queued', // HARUS dipaksa jadi pending_approval!
+    }),
+  });
+  assert.equal(artCreate.status, 201);
+  const artJob = artCreate.json.job;
+  assert.equal(artJob.job_type, 'article');
+  assert.equal(artJob.status, 'pending_approval', 'Job Blogger tidak boleh langsung queued tanpa approval');
+  assert.equal(artJob.scheduled_at_wib, '2026-12-09T09:53:00+07:00');
+  assert.deepEqual(artJob.labels, ['AI', 'Tutorial']);
+  assert.ok(artJob.content.includes('<h2>Pengantar</h2>'));
+  assert.equal(artJob.file || null, null, 'Job artikel tidak boleh membawa field file');
+
+  // 4) Approval Blogger: Teddai 403, Vigay 403; Teddai BOLEH beri catatan QC via request-revision; Jkowi/Yogi BOLEH approve
+  assert.equal((await req('/api/jobs/' + artJob.id + '/approve', { method: 'POST', cookie: tCookie })).status, 403);
+  assert.equal((await req('/api/jobs/' + artJob.id + '/approve', { method: 'POST', cookie: vCookie })).status, 403);
+
+  const qcRev = await req('/api/jobs/' + artJob.id + '/request-revision', {
+    method: 'POST', cookie: tCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note: 'QC Teddai: tambahkan contoh kasus praktis' }),
+  });
+  assert.equal(qcRev.status, 200, 'Teddai harus boleh memberi catatan QC / revisi artikel Blogger');
+  assert.equal(qcRev.json.job.status, 'draft');
+  assert.match(qcRev.json.job.review_note, /QC Teddai/);
+
+  // Ajukan ulang ke pending_approval lalu approve oleh Jkowi
+  const resub = await req('/api/jobs/' + artJob.id + '/submit-review', { method: 'POST', cookie: jCookie });
+  assert.equal(resub.status, 200);
+  assert.equal(resub.json.job.status, 'pending_approval');
+
+  const jApp = await req('/api/jobs/' + artJob.id + '/approve', { method: 'POST', cookie: jCookie });
+  assert.equal(jApp.status, 200);
+  assert.equal(jApp.json.job.status, 'queued');
+  assert.equal(jApp.json.job.approved_by, 'jkowi');
+
+  // Unapprove Blogger: Teddai & Vigay ditolak 403, Yogi OK
+  assert.equal((await req('/api/jobs/' + artJob.id + '/unapprove', { method: 'POST', cookie: tCookie })).status, 403);
+  assert.equal((await req('/api/jobs/' + artJob.id + '/unapprove', { method: 'POST', cookie: vCookie })).status, 403);
+  assert.equal((await req('/api/jobs/' + artJob.id + '/unapprove', { method: 'POST', cookie: yCookie })).status, 200);
+
+  // 5) Mock Blogger API v3 + Mock OAuth + Mock public URL verification
+  const mockLog = [];
+  let publicUrlStatus = 200;
+  let mockPort = 0;
+  const mockServer = http.createServer((mreq, mres) => {
+    const chunks = [];
+    mreq.on('data', c => chunks.push(c));
+    mreq.on('end', () => {
+      const bodyStr = Buffer.concat(chunks).toString('utf8');
+      mockLog.push({ method: mreq.method, url: mreq.url, body: bodyStr });
+      if (mreq.url === '/oauth/token' && mreq.method === 'POST') {
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        if (bodyStr.includes('grant_type=authorization_code')) {
+          return mres.end(JSON.stringify({ access_token: 'mock-blogger-acc-1', refresh_token: 'mock-blogger-ref-1710', expires_in: 3600 }));
+        }
+        return mres.end(JSON.stringify({ access_token: 'mock-blogger-acc-2', expires_in: 3600 }));
+      }
+      if (mreq.url === '/blogger/v3/users/self/blogs' && mreq.method === 'GET') {
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({
+          items: [
+            { id: '111000999', name: 'Blog Lain', url: 'https://other.blogspot.com/' },
+            { id: '8877665544332211', name: 'Teknopedia', url: 'https://www.diteknopedia.my.id/', posts: { totalItems: 22 } },
+          ],
+        }));
+      }
+      if (mreq.url.startsWith('/blogger/v3/blogs/8877665544332211/posts?isDraft=') && mreq.method === 'POST') {
+        const isDraftQ = mreq.url.includes('isDraft=true');
+        const payload = JSON.parse(bodyStr || '{}');
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({
+          id: isDraftQ ? 'post-draft-1' : 'post-live-1',
+          status: isDraftQ ? 'DRAFT' : 'LIVE',
+          title: payload.title,
+          url: 'http://127.0.0.1:' + mockPort + '/public-post/' + (isDraftQ ? 'draft' : 'live'),
+          published: payload.published || new Date().toISOString(),
+        }));
+      }
+      if (mreq.url.startsWith('/blogger/v3/blogs/8877665544332211/posts/post-draft-1/publish?publishDate=') && mreq.method === 'POST') {
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({
+          id: 'post-draft-1',
+          status: 'SCHEDULED',
+          url: 'http://127.0.0.1:' + mockPort + '/public-post/scheduled',
+        }));
+      }
+      if (/^\/blogger\/v3\/blogs\/8877665544332211\/posts\/post-(draft|live)-1$/.test(mreq.url) && mreq.method === 'GET') {
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({ id: mreq.url.split('/').pop(), status: 'LIVE' }));
+      }
+      if (mreq.url.startsWith('/public-post/')) {
+        mres.writeHead(publicUrlStatus, { 'Content-Type': 'text/html' });
+        return mres.end(publicUrlStatus === 200 ? '<html><body>OK</body></html>' : 'Not Found');
+      }
+      mres.writeHead(404, { 'Content-Type': 'application/json' });
+      mres.end(JSON.stringify({ error: 'unexpected mock path ' + mreq.url }));
+    });
+  });
+  await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve));
+  mockPort = mockServer.address().port;
+
+  const prevApiBase = CFG.BLOGGER_API_BASE;
+  const prevTokUrl = CFG.BLOGGER_TOKEN_URL;
+  const prevCid = CFG.YT_CLIENT_ID;
+  const prevCsec = CFG.YT_CLIENT_SECRET;
+  const prevYtTok = CFG.YT_MOODBYTE_REFRESH_TOKEN;
+  CFG.BLOGGER_API_BASE = 'http://127.0.0.1:' + mockPort + '/blogger/v3';
+  CFG.BLOGGER_TOKEN_URL = 'http://127.0.0.1:' + mockPort + '/oauth/token';
+  CFG.YT_CLIENT_ID = 'shared-kontenhub-cid';
+  CFG.YT_CLIENT_SECRET = 'shared-kontenhub-csec';
+  clearBloggerAccess();
+
+  try {
+    // OAuth URL generation
+    const authUrlRes = await req('/api/blogger/auth-url?channel=blogger-teknopedia', { cookie: yCookie });
+    assert.equal(authUrlRes.status, 200);
+    assert.ok(authUrlRes.json.url.includes('https://accounts.google.com/o/oauth2/v2/auth'));
+    assert.ok(authUrlRes.json.url.includes(encodeURIComponent('https://www.googleapis.com/auth/blogger')));
+
+    // OAuth exchange + auto blog discovery (matching diteknopedia.my.id -> 8877665544332211)
+    const exRes = await req('/api/blogger/auth-code', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel: 'blogger-teknopedia', code: 'fake-google-auth-code' }),
+    });
+    assert.equal(exRes.status, 200);
+    assert.equal(exRes.json.ok, true);
+    assert.equal(exRes.json.blog_id, '8877665544332211');
+    assert.equal(CFG.BLOGGER_REFRESH_TOKEN, 'mock-blogger-ref-1710');
+    assert.equal(CFG.BLOGGER_BLOG_ID, '8877665544332211');
+    // Token YouTube lama TIDAK boleh tersentuh!
+    assert.equal(CFG.YT_MOODBYTE_REFRESH_TOKEN, prevYtTok);
+
+    // /health menunjukkan status blogger_teknopedia & blogger_blog_id
+    const healthRes = await req('/health');
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.json.blogger_teknopedia, 'ada');
+    assert.equal(healthRes.json.blogger_blog_id, 'ada');
+
+    // Dry-run artikel -> dry_run_ok tanpa memanggil posts.insert
+    const dryJob = addJob({
+      job_type: 'article',
+      target: 'blogger-teknopedia',
+      title: 'Dry Run Artikel',
+      content: '<p>Tes dry run</p>',
+      dry_run: true,
+    }, 'yogi', 'queued');
+    const dryDone = await executeJob(dryJob);
+    assert.equal(dryDone.status, 'dry_run_ok');
+    assert.equal(mockLog.some(l => l.url.includes('/posts?')), false);
+    await req('/api/jobs/' + dryJob.id, { method: 'DELETE', cookie: yCookie });
+
+    // Publish LIVE sukses + verifikasi URL HTTP 200 -> status 'posted'
+    publicUrlStatus = 200;
+    const liveJob = addJob({
+      job_type: 'article',
+      target: 'blogger-teknopedia',
+      title: 'Artikel Live Terverifikasi',
+      content: '<p>Isi artikel lengkap</p>',
+      labels: ['AI'],
+    }, 'yogi', 'queued');
+    const liveDone = await executeJob(liveJob);
+    assert.equal(liveDone.status, 'posted');
+    assert.equal(liveDone.result.post_id, 'post-live-1');
+    assert.equal(liveDone.verification.ok, true);
+    assert.equal(liveDone.verification.checks.url_http_200, true);
+    await req('/api/jobs/' + liveJob.id, { method: 'DELETE', cookie: yCookie });
+
+    // Publish LIVE tapi cek URL publik gagal (HTTP 404) -> WAJIB 'posted_unverified' (JANGAN klaim sukses!)
+    publicUrlStatus = 404;
+    const unvJob = addJob({
+      job_type: 'article',
+      target: 'blogger-teknopedia',
+      title: 'Artikel URL 404',
+      content: '<p>Isi artikel</p>',
+    }, 'yogi', 'queued');
+    const unvDone = await executeJob(unvJob);
+    assert.equal(unvDone.status, 'posted_unverified', 'Gagal verifikasi HTTP 200 wajib berstatus posted_unverified');
+    assert.equal(unvDone.verification.ok, false);
+    assert.equal(unvDone.verification.checks.url_http_200, false);
+    await req('/api/jobs/' + unvJob.id, { method: 'DELETE', cookie: yCookie });
+
+    // Mode Draft (is_draft: true) -> posts.insert?isDraft=true + verifikasi via posts.get
+    const draftJob = addJob({
+      job_type: 'article',
+      target: 'blogger-teknopedia',
+      title: 'Artikel Draf Blogger',
+      content: '<p>Draf dulu</p>',
+      is_draft: true,
+    }, 'yogi', 'queued');
+    const draftDone = await executeJob(draftJob);
+    assert.equal(draftDone.status, 'posted');
+    assert.equal(draftDone.result.is_draft, true);
+    assert.equal(draftDone.verification.ok, true);
+    await req('/api/jobs/' + draftJob.id, { method: 'DELETE', cookie: yCookie });
+
+    // Mode Schedule masa depan -> posts.insert?isDraft=true lalu posts.publish?publishDate=...
+    const futureIso = new Date(Date.now() + 2 * 86400000).toISOString();
+    const schedJob = addJob({
+      job_type: 'article',
+      target: 'blogger-teknopedia',
+      title: 'Artikel Terjadwal Blogger',
+      content: '<p>Jadwal otomatis</p>',
+      scheduled_at: futureIso,
+    }, 'yogi', 'queued');
+    const schedDone = await executeJob(schedJob);
+    assert.equal(schedDone.status, 'posted');
+    assert.equal(schedDone.result.scheduled_on_blogger, true);
+    assert.ok(mockLog.some(l => l.url.includes('/posts/post-draft-1/publish?publishDate=')), 'Schedule masa depan harus memanggil posts.publish?publishDate=');
+    await req('/api/jobs/' + schedJob.id, { method: 'DELETE', cookie: yCookie });
+
+    // 6) Monitor Kesehatan Token menampilkan blogger-teknopedia + peringatan 7 hari Testing Mode
+    const sixDaysAgo = new Date(Date.now() - 6 * 86400000).toISOString();
+    updateDestination('blogger-teknopedia', { token_updated_at: sixDaysAgo });
+    const thRes = await req('/api/settings/token-health', { cookie: yCookie });
+    assert.equal(thRes.status, 200);
+    const bItem = thRes.json.items.find(i => i.id === 'blogger-teknopedia');
+    assert.ok(bItem, 'Token health wajib memuat blogger-teknopedia');
+    assert.equal(bItem.platform, 'blogger');
+    assert.equal(bItem.status, 'warning', 'Token Blogger umur 6 hari harus memicu warning Testing Mode 7 hari');
+    assert.equal(bItem.blog_id, '8877665544332211');
+  } finally {
+    CFG.BLOGGER_API_BASE = prevApiBase;
+    CFG.BLOGGER_TOKEN_URL = prevTokUrl;
+    CFG.YT_CLIENT_ID = prevCid;
+    CFG.YT_CLIENT_SECRET = prevCsec;
+    clearBloggerAccess();
+    mockServer.close();
+    await req('/api/jobs/' + artJob.id, { method: 'DELETE', cookie: yCookie });
+  }
 });
