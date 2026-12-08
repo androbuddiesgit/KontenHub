@@ -86,7 +86,7 @@ test.after(async () => {
 });
 
 test('1. Static syntax & frontend HTML/CSS/JS integrity (6-menu UX)', () => {
-  for (const rel of ['server.js', 'lib/config.js', 'lib/auth.js', 'lib/store.js', 'lib/schedule.js', 'lib/telegram-bot.js', 'lib/integrations.js', 'lib/blogger.js', 'lib/content-gate.js', 'lib/drive-fallback.js', 'lib/ai-tools.js', 'lib/worker.js', 'public/app.js']) {
+  for (const rel of ['server.js', 'lib/config.js', 'lib/auth.js', 'lib/http-utils.js', 'lib/store.js', 'lib/schedule.js', 'lib/telegram-bot.js', 'lib/integrations.js', 'lib/blogger.js', 'lib/content-gate.js', 'lib/drive-fallback.js', 'lib/ai-tools.js', 'lib/worker.js', 'public/app.js']) {
     const code = fs.readFileSync(path.join(__dirname, rel), 'utf8');
     new vm.Script(code, { filename: rel });
   }
@@ -1926,4 +1926,158 @@ test('20. Blogger Teknopedia Integration (API v3, Article Jobs, Mon/Wed/Fri 09:5
     mockServer.close();
     await req('/api/jobs/' + artJob.id, { method: 'DELETE', cookie: yCookie });
   }
+});
+
+test('21. 4X Performance Optimizations (Gzip, Static RAM Cache + 304, NAS Dir Cache, Queue Content Trim, Auto-Archive & Log Rotation)', async () => {
+  const http = require('http');
+  const zlib = require('zlib');
+  const { listJobs, getStoreCacheStats, clearStoreCache, aiLog, aiUsageStats } = require('./lib/store');
+  const { AI_LOG_FILE, LOGS_DIR } = require('./lib/config');
+
+  const yCookie = (await loginAs('yogi', 'yogi-pass')).cookie;
+  const vCookie = (await loginAs('vigay', 'vigay-pass')).cookie;
+
+  // Helper HTTP mentah agar bisa mengecek header Content-Encoding: gzip & panjang byte terkompresi langsung
+  function rawGet(urlPath, headers) {
+    return new Promise((resolve, reject) => {
+      const u = new URL(baseUrl + urlPath);
+      const r = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method: 'GET', headers: headers || {} }, (res) => {
+        const chunks = [];
+        res.on('data', c => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, buf: Buffer.concat(chunks) }));
+      });
+      r.on('error', reject);
+      r.end();
+    });
+  }
+
+  // 1) Static asset pre-compressed gzip + immutable + ETag 304
+  const appGz = await rawGet('/app.js?v=perfcheck', { 'Accept-Encoding': 'gzip' });
+  assert.equal(appGz.status, 200);
+  assert.equal(appGz.headers['content-encoding'], 'gzip');
+  assert.match(appGz.headers['cache-control'] || '', /immutable/);
+  assert.ok(appGz.headers.etag, 'ETag wajib ada pada aset statis');
+  const rawAppLen = fs.statSync(path.join(__dirname, 'public', 'app.js')).size;
+  assert.ok(appGz.buf.length < rawAppLen * 0.45, 'app.js gzip harus jauh lebih kecil dari raw (' + appGz.buf.length + ' vs ' + rawAppLen + ')');
+  assert.equal(zlib.gunzipSync(appGz.buf).length, rawAppLen);
+
+  const notMod = await rawGet('/app.js?v=perfcheck', { 'Accept-Encoding': 'gzip', 'If-None-Match': appGz.headers.etag });
+  assert.equal(notMod.status, 304);
+
+  // JSON > 1KB juga dikompresi gzip otomatis
+  const destGz = await rawGet('/api/destinations', { 'Accept-Encoding': 'gzip', Cookie: yCookie });
+  assert.equal(destGz.status, 200);
+  assert.equal(destGz.headers['content-encoding'], 'gzip');
+  const parsedDest = JSON.parse(zlib.gunzipSync(destGz.buf).toString('utf8'));
+  assert.ok(Array.isArray(parsedDest.destinations) && parsedDest.destinations.length >= 4);
+
+  // 2) NAS Read-Through Dir Cache + clone safety + write invalidation
+  clearStoreCache();
+  const s0 = getStoreCacheStats();
+  const jobsA = listJobs();
+  const s1 = getStoreCacheStats();
+  assert.equal(s1.dir_misses, s0.dir_misses + 1);
+  const jobsB = listJobs();
+  const s2 = getStoreCacheStats();
+  assert.equal(s2.dir_hits, s1.dir_hits + 1, 'Pemanggilan listJobs kedua wajib hit RAM cache');
+
+  // 3) Queue list strips bulky article HTML content; GET /api/jobs/:id & ?include_content=1 return full HTML
+  const bigHtml = '<p>' + 'Artikel panjang untuk uji trim payload antrean. '.repeat(120) + '</p>';
+  const bigArt = await req('/api/queue', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: 'blogger-teknopedia',
+      title: 'Uji Trim Payload Artikel',
+      content: bigHtml,
+      initial_status: 'draft',
+    }),
+  });
+  assert.equal(bigArt.status, 201);
+  const bigId = bigArt.json.job.id;
+
+  const qList = await req('/api/queue', { cookie: yCookie });
+  const listRow = qList.json.jobs.find(j => j.id === bigId);
+  assert.ok(listRow);
+  assert.equal(listRow.content, undefined, 'GET /api/queue tidak boleh mengirim HTML artikel penuh secara default');
+  assert.equal(listRow.has_content, true);
+  assert.ok(listRow.content_bytes > 4000);
+  assert.ok(listRow.content_preview && listRow.content_preview.length > 20);
+
+  const fullDetail = await req('/api/jobs/' + bigId, { cookie: yCookie });
+  assert.equal(fullDetail.status, 200);
+  assert.equal(fullDetail.json.job.content, bigHtml, 'GET /api/jobs/:id wajib mengembalikan HTML artikel lengkap');
+
+  const qFull = await req('/api/queue?include_content=1', { cookie: yCookie });
+  const fullRow = qFull.json.jobs.find(j => j.id === bigId);
+  assert.equal(fullRow.content, bigHtml);
+  await req('/api/jobs/' + bigId, { method: 'DELETE', cookie: yCookie });
+
+  // 4) Auto-Archive old posted jobs (> 45 hari) tanpa menyentuh job baru/queued
+  const oldPosted = addJob({
+    file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+    target: 'yt-moodbyte',
+    title: 'Old Posted Job For Archive',
+  }, 'yogi', 'queued');
+  oldPosted.status = 'posted';
+  oldPosted.posted_at = new Date(Date.now() - 60 * 86400000).toISOString();
+  saveJob(oldPosted);
+
+  const recentPosted = addJob({
+    file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+    target: 'yt-moodbyte',
+    title: 'Recent Posted Job Keep Active',
+  }, 'yogi', 'queued');
+  recentPosted.status = 'posted';
+  recentPosted.posted_at = new Date(Date.now() - 2 * 86400000).toISOString();
+  saveJob(recentPosted);
+
+  // Non-owner dilarang arsipkan manual
+  assert.equal((await req('/api/queue/archive', {
+    method: 'POST', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ days: 45 }),
+  })).status, 403);
+
+  const archRes = await req('/api/queue/archive', {
+    method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ days: 45 }),
+  });
+  assert.equal(archRes.status, 200);
+  assert.ok(archRes.json.archived_count >= 1);
+  assert.ok(archRes.json.archived.some(x => x.id === oldPosted.id));
+
+  const qAfterArch = await req('/api/queue', { cookie: yCookie });
+  assert.equal(qAfterArch.json.jobs.some(j => j.id === oldPosted.id), false, 'Job posted >45 hari harus pindah dari antrean aktif');
+  assert.equal(qAfterArch.json.jobs.some(j => j.id === recentPosted.id), true, 'Job posted 2 hari lalu harus tetap di antrean aktif');
+
+  const qWithArch = await req('/api/queue?include_archived=1', { cookie: yCookie });
+  const archFound = qWithArch.json.jobs.find(j => j.id === oldPosted.id);
+  assert.ok(archFound && archFound.archived === true);
+  await req('/api/jobs/' + recentPosted.id, { method: 'DELETE', cookie: yCookie });
+
+  // 5) Log Rotation + AI Usage RAM Cache
+  const prevMaxLog = CFG.MAX_LOG_BYTES;
+  CFG.MAX_LOG_BYTES = '4096';
+  try {
+    for (let i = 0; i < 60; i++) {
+      aiLog({ at: new Date().toISOString(), agent: 'jkowi', status: 'ok', detail: 'padding-log-entry-'.repeat(4) + i });
+    }
+    const archDir = path.join(LOGS_DIR, 'archive');
+    assert.ok(fs.existsSync(archDir) && fs.readdirSync(archDir).some(f => f.startsWith('ai-')), 'Log AI wajib ter-rotasi ke logs/archive/');
+    assert.ok(fs.statSync(AI_LOG_FILE).size < 6000, 'File ai-usage.jsonl aktif harus menyusut setelah rotasi');
+    const stBefore = getStoreCacheStats();
+    aiUsageStats();
+    aiUsageStats();
+    const stAfter = getStoreCacheStats();
+    assert.ok(stAfter.ai_usage_hits > stBefore.ai_usage_hits, 'aiUsageStats wajib memakai RAM cache');
+  } finally {
+    CFG.MAX_LOG_BYTES = prevMaxLog;
+  }
+
+  // 6) Diagnostics endpoint /api/settings/perf (owner/full_access only)
+  assert.equal((await req('/api/settings/perf', { cookie: vCookie })).status, 403);
+  const perfRes = await req('/api/settings/perf', { cookie: yCookie });
+  assert.equal(perfRes.status, 200);
+  assert.equal(perfRes.json.gzip_enabled, true);
+  assert.ok(perfRes.json.memory_mb && perfRes.json.memory_mb.rss > 0);
+  assert.ok(perfRes.json.cache && perfRes.json.cache.dir_hits >= 1);
 });

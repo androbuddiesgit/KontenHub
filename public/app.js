@@ -1599,10 +1599,25 @@ function openEditJob(id) {
   var ejVc = document.getElementById('ej-video-caption-wrap'); if (ejVc) ejVc.classList.toggle('hidden', isBlogger);
   var ejBf = document.getElementById('ej-blogger-fields'); if (ejBf) ejBf.classList.toggle('hidden', !isBlogger);
   if (isBlogger) {
-    document.getElementById('ej-content').value = j.content || '';
+    var ejContentEl = document.getElementById('ej-content');
+    ejContentEl.value = j.content || '';
     document.getElementById('ej-labels').value = (j.labels || []).join(', ');
     document.getElementById('ej-is-draft').checked = !!j.is_draft;
     var ejAp = document.getElementById('ej-article-preview'); if (ejAp) ejAp.classList.add('hidden');
+    if (j.content == null && j.has_content) {
+      ejContentEl.value = 'Memuat konten artikel…';
+      ejContentEl.disabled = true;
+      api('/api/jobs/' + encodeURIComponent(j.id)).then(function (d) {
+        if (document.getElementById('ej-id').value === j.id && d && d.job) {
+          j.content = d.job.content || '';
+          ejContentEl.value = j.content;
+        }
+      }).catch(function () {
+        if (document.getElementById('ej-id').value === j.id) ejContentEl.value = '';
+      }).finally(function () {
+        ejContentEl.disabled = false;
+      });
+    }
   }
   var ejBrief = document.getElementById('ej-ai-brief'); if (ejBrief) ejBrief.value = '';
   var ejAiMsg = document.getElementById('ej-ai-msg'); if (ejAiMsg) ejAiMsg.textContent = '';

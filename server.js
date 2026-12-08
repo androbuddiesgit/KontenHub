@@ -21,6 +21,7 @@ const {
 } = require('./lib/auth');
 const {
   listJobs, getJob, saveJob, deleteJobFile, addJob, applyJobPatch,
+  summarizeJobForList, archiveOldPostedJobs, listArchivedJobs, getStoreCacheStats,
   listMessages, getMessage, saveMessage, deleteMessageFile, addMessage,
   listDiscussions, getDiscussion, deleteDiscussionFile, addDiscussion, markChannelRead, countUnreadDiscussions,
   getDiscussionChannels, addDiscussionChannel,
@@ -53,6 +54,7 @@ const {
 const { fetchPersibLiveFacts, evaluateContentIdea } = require('./lib/content-gate');
 const { getDriveFallbackStatus, lookupDriveFileId } = require('./lib/drive-fallback');
 const { EXECUTING, executeJob, startWorker } = require('./lib/worker');
+const { sendJson, readBody, createRouter, createStaticAssetCache } = require('./lib/http-utils');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const STATIC_FILES = {
@@ -61,112 +63,12 @@ const STATIC_FILES = {
   '/app.js': { file: 'app.js', type: 'application/javascript; charset=utf-8' },
 };
 
-// ---- HTTP helpers ----
-function sendJson(res, code, obj, extraHeaders) {
-  if (res.writableEnded) return;
-  const headers = Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, extraHeaders);
-  res.writeHead(code, headers);
-  res.end(JSON.stringify(obj));
-}
-
-function readBody(req, maxBytes) {
-  const limit = maxBytes || 1e6;
-  return new Promise((resolve, reject) => {
-    let b = '';
-    let done = false;
-    const fail = (status, message) => {
-      if (done) return;
-      done = true;
-      reject(Object.assign(new Error(message), { status }));
-    };
-    req.on('data', (chunk) => {
-      if (done) return;
-      b += chunk;
-      if (b.length > limit) {
-        fail(413, 'payload terlalu besar');
-        try { req.destroy(); } catch (e) { }
-      }
-    });
-    req.on('end', () => {
-      if (done) return;
-      done = true;
-      if (!b.trim()) return resolve({});
-      try {
-        const parsed = JSON.parse(b);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          return reject(Object.assign(new Error('body harus berupa objek JSON'), { status: 400 }));
-        }
-        resolve(parsed);
-      } catch (e) {
-        reject(Object.assign(new Error('format JSON tidak valid'), { status: 400 }));
-      }
-    });
-    req.on('error', (e) => fail(400, String((e && e.message) || e)));
-  });
-}
-
-// ---- Mini pattern router (default-deny auth untuk semua route non-public) ----
-const routes = [];
-function compilePattern(pattern) {
-  const keys = [];
-  const regexStr = '^' + pattern.replace(/:([a-zA-Z0-9_]+)/g, (_, k) => {
-    keys.push(k);
-    return '([^/]+)';
-  }) + '$';
-  return { re: new RegExp(regexStr), keys };
-}
-function route(method, pattern, handler, opts) {
-  const { re, keys } = compilePattern(pattern);
-  routes.push({ method, re, keys, handler, isPublic: !!(opts && opts.public) });
-}
-function matchRoute(method, pathname) {
-  const mMethod = method === 'HEAD' ? 'GET' : method;
-  for (const r of routes) {
-    if (r.method !== mMethod) continue;
-    const m = r.re.exec(pathname);
-    if (!m) continue;
-    const params = {};
-    r.keys.forEach((k, i) => {
-      try { params[k] = decodeURIComponent(m[i + 1]); } catch (e) { params[k] = m[i + 1]; }
-    });
-    return { route: r, params };
-  }
-  return null;
-}
-
-// ---- Public routes (dengan auto cache-busting ?v=<hash> agar Cloudflare & browser tidak pernah menyajikan JS/CSS basi) ----
-function fileHash(file) {
-  try {
-    return crypto.createHash('sha256').update(fs.readFileSync(path.join(PUBLIC_DIR, file))).digest('hex').slice(0, 10);
-  } catch (e) { return '0'; }
-}
+const { route, matchRoute } = createRouter();
+const staticAssets = createStaticAssetCache(PUBLIC_DIR);
 
 for (const [urlPath, meta] of Object.entries(STATIC_FILES)) {
   route('GET', urlPath, (req, res, ctx) => {
-    const abs = path.join(PUBLIC_DIR, meta.file);
-    try {
-      let content = fs.readFileSync(abs);
-      let cache = 'no-store';
-      if (urlPath === '/') {
-        const cssV = fileHash('style.css');
-        const jsV = fileHash('app.js');
-        const html = content.toString('utf8')
-          .replace('/style.css', '/style.css?v=' + cssV)
-          .replace('/app.js', '/app.js?v=' + jsV);
-        content = Buffer.from(html, 'utf8');
-        cache = 'no-store';
-      } else if (ctx.url.searchParams.get('v')) {
-        cache = 'public, max-age=31536000, immutable';
-      }
-      res.writeHead(200, {
-        'Content-Type': meta.type,
-        'Cache-Control': cache,
-        'Content-Length': content.length,
-      });
-      res.end(req.method === 'HEAD' ? undefined : content);
-    } catch (e) {
-      sendJson(res, 500, { error: 'aset dashboard tidak ditemukan: ' + meta.file });
-    }
+    staticAssets.serveStatic(urlPath, meta, req, res, ctx);
   }, { public: true });
 }
 
@@ -728,8 +630,47 @@ route('PUT', '/api/destinations/:target/rules', async (req, res, ctx) => {
 });
 
 // Queue & Jobs (mendukung multi-target, draft, pending_approval, edit, cegah dobel slot, peringatan tema mirip)
-route('GET', '/api/queue', (req, res) => {
-  sendJson(res, 200, { jobs: listJobs() });
+route('GET', '/api/queue', (req, res, ctx) => {
+  const includeContent = ctx.url.searchParams.get('include_content') === '1';
+  const includeArchived = ctx.url.searchParams.get('include_archived') === '1';
+  const limitParam = parseInt(ctx.url.searchParams.get('limit') || '0', 10);
+  let jobs = listJobs();
+  if (includeArchived) {
+    jobs = jobs.concat(listArchivedJobs(100));
+  }
+  if (!includeContent) {
+    jobs = jobs.map(summarizeJobForList);
+  }
+  if (limitParam > 0 && jobs.length > limitParam) {
+    jobs = jobs.slice(0, limitParam);
+  }
+  sendJson(res, 200, { jobs });
+});
+
+route('POST', '/api/queue/archive', async (req, res, ctx) => {
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa mengarsipkan job lama' });
+  const body = await readBody(req);
+  const days = body.days != null ? body.days : 45;
+  const out = archiveOldPostedJobs(days);
+  if (out.archived_count > 0) {
+    logActivity(ctx.user, 'queue_archived', out.archived_count + ' job posted (>' + out.max_age_days + ' hari) dipindah ke arsip');
+  }
+  sendJson(res, 200, Object.assign({ ok: true }, out));
+});
+
+route('GET', '/api/settings/perf', (req, res, ctx) => {
+  if (!hasFullAccess(ctx.user)) return sendJson(res, 403, { error: 'hanya owner / agen full akses yang bisa melihat diagnostik performa' });
+  const mem = process.memoryUsage();
+  sendJson(res, 200, {
+    uptime_sec: Math.round(process.uptime()),
+    memory_mb: {
+      rss: Math.round(mem.rss / 1048576 * 10) / 10,
+      heap_used: Math.round(mem.heapUsed / 1048576 * 10) / 10,
+      heap_total: Math.round(mem.heapTotal / 1048576 * 10) / 10,
+    },
+    cache: getStoreCacheStats(),
+    gzip_enabled: true,
+  });
 });
 
 route('POST', '/api/queue', async (req, res, ctx) => {
@@ -1085,8 +1026,9 @@ route('POST', '/api/jobs/:id/post', async (req, res, ctx) => {
 });
 
 // Videos, Video Metadata, Thumbnails & Streaming
-route('GET', '/api/videos', (req, res) => {
-  sendJson(res, 200, { videos: listNasVideos() });
+route('GET', '/api/videos', (req, res, ctx) => {
+  const force = ctx.url.searchParams.get('refresh') === '1';
+  sendJson(res, 200, { videos: listNasVideos(force) });
 });
 
 route('GET', '/api/videos/usage', (req, res) => {
@@ -1121,8 +1063,9 @@ route('POST', '/api/videos/meta', async (req, res, ctx) => {
   }
 });
 
-route('GET', '/api/thumbnails', (req, res) => {
-  sendJson(res, 200, { thumbnails: listThumbnails() });
+route('GET', '/api/thumbnails', (req, res, ctx) => {
+  const force = ctx.url.searchParams.get('refresh') === '1';
+  sendJson(res, 200, { thumbnails: listThumbnails(force) });
 });
 
 route('POST', '/api/thumbnails/upload', async (req, res, ctx) => {
@@ -1890,12 +1833,17 @@ route('GET', '/api/discussions', (req, res, ctx) => {
   const channels = getDiscussionChannels();
   const ch = ctx.url.searchParams.get('channel') || 'umum';
   if (!channels.includes(ch)) return sendJson(res, 400, { error: 'channel tidak dikenal' });
-  const posts = listDiscussions(ch);
+  const allPosts = listDiscussions(ch);
+  const reqLimit = parseInt(ctx.url.searchParams.get('limit') || '200', 10);
+  const limit = isNaN(reqLimit) || reqLimit <= 0 ? 200 : Math.min(reqLimit, 1000);
+  const posts = allPosts.length > limit ? allPosts.slice(-limit) : allPosts;
   const unread = countUnreadDiscussions(ctx.user);
   sendJson(res, 200, {
     channel: ch,
     channels,
     posts,
+    total: allPosts.length,
+    truncated: allPosts.length > posts.length,
     unread_by_channel: unread.by_channel,
   });
 });
@@ -2246,6 +2194,7 @@ route('GET', '/api/office/suggest-assignee', (req, res) => {
 // ---- Server factory ----
 function createServer() {
   return http.createServer(async (req, res) => {
+    res._acceptEncoding = req.headers['accept-encoding'] || '';
     let url;
     try {
       url = new URL(req.url, 'http://x');
