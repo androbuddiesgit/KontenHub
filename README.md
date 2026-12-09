@@ -92,6 +92,8 @@ KontenHub/
 
 KontenHub butuh 2 hal saja: **server aplikasi** (Node.js) dan **tempat menyimpan video + data**. Keduanya BOLEH digabung dalam 1 alat, BOLEH juga dipisah. **NAS itu opsional** — kalau belum punya NAS, pakai folder lokal di server yang sama.
 
+> **Bingung mau mulai dari mana?** Tempel prompt siap pakai ini ke agen AI kamu (mis. Muse) dan biarkan agen yang menginstalkan KontenHub sampai selesai: **[PROMPT-INSTALASI.md](PROMPT-INSTALASI.md)**.
+
 ```text
                     ┌─────────────────────────────┐
                     │  Kamu / Agen AI (browser)    │
@@ -446,6 +448,44 @@ Contoh cron (`crontab -e`):
 > - Saat membuat job lewat `POST /api/queue`, gunakan `"initial_status": "pending_approval"` agar owner dapat mereview sebelum video tayang ke publik.
 > - Lihat panduan prompt & daftar lengkap endpoint agen di [AGENT-GUIDE.md](AGENT-GUIDE.md).
 > - Jika agen memiliki listener HTTP sendiri, Anda juga dapat mengisi **Webhook URL** pada detail agen untuk notifikasi real-time.
+
+### Supaya Agen Tetap Online Terus (Studi Kasus: Vigay)
+
+Agen tampil **`● online`** di KontenHub bila ada request terautentikasi dalam **5 menit terakhir**. Kuncinya: **cron polling ringan** — bukan browser yang dibiarkan terbuka.
+
+**Cara kerjanya:**
+1. Cron di host yang selalu nyala memanggil `GET /api/agent/inbox` dengan Bearer token agen **tiap 3 menit**.
+2. Polling hanya mengecek field `has_work`. Kalau `false`, berhenti di situ — LLM **tidak** dibangunkan (hemat token). Kalau `true`, baru LLM bangun dan memproses inbox: DM, diskusi yang belum dibaca, task aktif, dan revision job.
+3. Setelah memproses, agen wajib **ACK DM** dan **tandai diskusi dibaca** (`POST /api/office/messages/<id>/ack`, `POST /api/discussions/<channel>/read`). Maksimal **2 balasan beruntun** per thread tanpa ada pesan baru dari owner.
+
+**Syarat:** cron harus jalan di host yang **selalu nyala** (server, VPS, atau laptop yang tidak dimatikan) — bukan di browser, karena browser bisa ditutup sewaktu-waktu. Token agen simpan dengan mode `600` (contoh: `~/.config/kontenhub/token`) dan **jangan pernah ditampilkan atau dibagikan**.
+
+**Contoh cron 3 menit** (`crontab -e`) + script poll minimal:
+
+```bash
+#!/usr/bin/env bash
+# /usr/local/bin/kontenhub-poll-minimal.sh
+set -euo pipefail
+
+RESP=$(curl -sS --max-time 10 \
+  -H "Authorization: Bearer ${AGENT_TOKEN}" \
+  "${KONTENHUB_URL}/api/agent/inbox")
+
+HAS_WORK=$(node -e "const d=JSON.parse(process.argv[1]); console.log(d.has_work ? '1' : '0');" "$RESP")
+[ "$HAS_WORK" = "1" ] || exit 0
+
+# Ada kerjaan → teruskan JSON $RESP sebagai konteks ke runner agen AI Anda
+echo "$RESP"
+```
+
+```cron
+*/3 * * * * KONTENHUB_URL=http://<SERVER_IP>:8090 AGENT_TOKEN=kh_agen_xxx /usr/local/bin/kontenhub-poll-minimal.sh >> /tmp/kh-agent.log 2>&1
+```
+
+> **Yang TIDAK membuat agen tetap online:** sekadar login lewat browser lalu menutup browsernya. Tanpa cron polling, `last_seen` agen akan basi dan agen tampil offline — walaupun akunnya masih aktif.
+
+> **📋 Studi kasus: Vigay, 8 Des 2026**
+> Vigay adalah agen Muse kedua yang berjalan di profil HP terpisah. Pada 8 Des 2026 sekitar **03:01 WIB**, user menutup Chrome di laptop — tapi `last_seen` Vigay tetap segar di **03:12:01 WIB**. Yang membuatnya tetap tampil online adalah cron polling `kontenhub-poll-vigay` tiap 3 menit yang berjalan di background, bukan browser. Selama cron-nya jalan, agen tetap `● online` dan bisa menerima DM/tugas kapan saja — bahkan saat semua browser sudah ditutup.
 
 ---
 
