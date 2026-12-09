@@ -17,7 +17,7 @@
 
 ---
 
-**KontenHub** adalah aplikasi manajemen operasional konten, penjadwalan publikasi video lintas platform (**YouTube** & **Facebook Page**), serta ruang kolaborasi tim manusia & agen AI — dibangun dengan **Node.js murni tanpa satu pun dependency npm** agar super ringan, hemat RAM, dan stabil berjalan di server kecil / SBC / Linux minimal yang terhubung ke NAS.
+**KontenHub** adalah aplikasi manajemen operasional konten, penjadwalan publikasi video lintas platform (**YouTube** & **Facebook Page**), serta ruang kolaborasi tim manusia & agen AI — dibangun dengan **Node.js murni tanpa satu pun dependency npm** agar super ringan, hemat RAM, dan stabil berjalan di server kecil / SBC / Linux minimal — cukup dengan penyimpanan lokal, atau hubungkan ke NAS kalau videonya banyak.
 
 ---
 
@@ -25,7 +25,7 @@
 
 - [Fitur Utama](#-fitur-utama)
 - [Arsitektur & Struktur Proyek](#-arsitektur--struktur-proyek)
-- [Instalasi & Menjalankan Server](#-instalasi--menjalankan-server)
+- [Instalasi — Pilih Jalur Dulu](#-instalasi--pilih-jalur-dulu)
 - [Setup Facebook Page](#-setup-facebook-page)
 - [Setup YouTube Channel (OAuth 2.0)](#-setup-youtube-channel-oauth-20)
 - [Setup Agen (AI Bot & Anggota Tim)](#-setup-agen-ai-bot--anggota-tim)
@@ -84,30 +84,81 @@ KontenHub/
 └── test.js                 # Automated test suite (Node built-in test runner)
 ```
 
+> Seluruh data aplikasi (antrean, destinasi, agen, chat, tugas) disimpan sebagai JSON di `<NAS_ROOT>/konten-hub/`, video final di `<NAS_ROOT>/videos/<seri>/`. Pindah jalur instalasi = pindahkan 2 folder ini + ubah `NAS_ROOT`.
+
 ---
 
-## Instalasi & Menjalankan Server
+## Instalasi — Pilih Jalur Dulu
 
-### Prasyarat
-- **Node.js v24+** (menggunakan built-in `fetch`, `fs.openAsBlob`, dan `node:test`).
-- Folder penyimpanan video & data (lokal atau NAS yang ter-mount, default: `/mnt/nas`).
+KontenHub butuh 2 hal saja: **server aplikasi** (Node.js) dan **tempat menyimpan video + data**. Keduanya BOLEH digabung dalam 1 alat, BOLEH juga dipisah. **NAS itu opsional** — kalau belum punya NAS, pakai folder lokal di server yang sama.
 
-### Langkah Cepat
+```text
+                    ┌─────────────────────────────┐
+                    │  Kamu / Agen AI (browser)    │
+                    │  LAN, Tailscale, atau        │
+                    │  Cloudflare Tunnel (opsional)│
+                    └──────────────┬──────────────┘
+                                   │
+                    ┌──────────────▼──────────────┐
+                    │  KontenHub (Node.js, :8090) │
+                    │  Dashboard · Antrean · Kantor│
+                    └──────┬──────────────┬───────┘
+                           │              │
+              ┌────────────▼──────┐  ┌────▼─────────────┐
+              │ Penyimpanan lokal │  │ NAS terpisah     │
+              │ (Jalur B)         │  │ (Jalur A / C)    │
+              └───────────────────┘  └──────────────────┘
+```
 
-1. **Clone repository**
+### Tabel pilih jalur
+
+| Jalur | Bentuk | Cocok untuk | Yang dibutuhkan |
+|---|---|---|---|
+| **B — 1 alat (PALING MUDAH) ⭐** | 1 mesin = server + penyimpanan lokal | Pemula / baru mau coba | Node.js 24+ saja |
+| **A — 2 alat** | STB = NAS, pmOS = server | Produksi / pemakaian berat (setup yang dipakai penulis) | STB + HP/server pmOS + jaringan lokal |
+| **C — Server + NAS apa pun** | Server + NAS pabrikan / share lain | Sudah punya NAS | Server + NAS yang bisa di-mount |
+
+> **Mulai dari Jalur B kalau baru pertama kali.** Pindah ke Jalur A/C belakangan tinggal memindahkan folder data + mengubah `NAS_ROOT` — tidak perlu install ulang.
+
+---
+
+### Jalur B — 1 Alat (Paling Mudah) ⭐
+
+Satu mesin apa pun (PC, laptop, STB, VPS, SBC) menjalankan KontenHub dan menyimpan video/data di folder lokal. **Tanpa NAS, tanpa SMB, tanpa Tailscale, tanpa Cloudflare.**
+
+**Yang wajib:** Node.js v24+ saja.
+
+1. **Install Node.js 24+** (sesuaikan dengan OS kamu — paket bawaan distro, `nvm`, atau installer resmi nodejs.org). Cek:
+   ```bash
+   node --version
+   ```
+   Harus v24 ke atas (aplikasi memakai `fetch`, `fs.openAsBlob`, dan `node:test` bawaan Node 24).
+
+2. **Clone repository**
    ```bash
    git clone https://github.com/androbuddiesgit/KontenHub.git
    cd KontenHub
    ```
 
-2. **Siapkan file `.env` (hak akses `600`)**
+3. **Siapkan folder data lokal**
+   ```bash
+   mkdir -p /opt/konten-hub/data
+   ```
+   Boleh di mana saja — contoh di atas memakai `/opt/konten-hub/data`.
+
+4. **Siapkan file `.env` (hak akses `600`)**
    ```bash
    cp .env.example .env
    chmod 600 .env
    ```
-   Sesuaikan `PORT`, `NAS_ROOT`, dan kredensial integrasi Anda di `.env`.
+   Edit `.env` — yang wajib diisi untuk Jalur B hanya ini:
+   ```env
+   PORT=8090
+   NAS_ROOT=/opt/konten-hub/data
+   ```
+   Semua key lain (Facebook, YouTube, AI, Telegram) boleh kosong dulu — diisi belakangan saat setup masing-masing (lihat bagian Setup di bawah).
 
-3. **Buat akun Owner pertama (`users.json`)**
+5. **Buat akun Owner pertama (`users.json`)**
    Buat file `users.json` (hak akses `600`) di direktori aplikasi dengan akun owner awal (`yogi` sebagai owner default untuk kontrol administratif, atau ubah sesuai kebutuhan):
    ```bash
    node -e "
@@ -120,13 +171,13 @@ KontenHub/
    ```
    > **Catatan:** Jangan pernah commit `.env`, `users.json`, atau `sessions.json` ke Git (semuanya sudah diblokir di `.gitignore`).
 
-4. **Jalankan server**
+6. **Jalankan server**
    ```bash
    node server.js
    ```
-   Dashboard akan tersedia di `http://localhost:8090` (atau port yang diatur di `.env`).
+   Dashboard akan tersedia di `http://localhost:8090` (atau `http://<IP-server>:8090` dari mesin lain).
 
-5. **Contoh Systemd Service (Linux produksi)**
+7. **(Opsional) Jalankan sebagai service — contoh Systemd (Linux)**
    ```ini
    [Unit]
    Description=KontenHub Content Management App
@@ -143,6 +194,141 @@ KontenHub/
    [Install]
    WantedBy=multi-user.target
    ```
+   Sesuaikan `WorkingDirectory`, `ExecStart` (cek path Node dengan `which node`), dan lokasi clone kamu. Lalu:
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now konten-hub.service
+   ```
+
+---
+
+### Jalur A — 2 Alat: STB = NAS + pmOS = Server
+
+Ini setup produksi yang dipakai penulis sehari-hari: **STB B860H (Armbian) sebagai NAS** + **Redmi 4X (postmarketOS) sebagai server KontenHub**. Video dan data tinggal di NAS; server hanya menjalankan aplikasi.
+
+#### Alat 1 — STB B860H (NAS)
+
+1. **Siapkan penyimpanan.** Di setup penulis: flashdisk 32 GB, format ext4, di-mount di `/mnt/nas`. (Sesuaikan kapasitas & mount point dengan STB kamu.)
+2. **Install & aktifkan Samba**, buat user `nas`, dan bagikan folder `/mnt/nas` sebagai share bernama `nas`. Contoh minimal `/etc/samba/smb.conf`:
+   ```ini
+   [nas]
+      path = /mnt/nas
+      browseable = yes
+      writable = yes
+      valid users = nas
+   ```
+   Lalu buat password user Samba (`smbpasswd -a nas`) dan restart service Samba. (Sesuaikan dengan distro STB kamu.)
+3. **Uji dari mesin lain** — harus bisa masuk dan melihat isi folder:
+   ```bash
+   smbclient //192.168.88.4/nas -U nas
+   ```
+   Ganti IP dengan IP STB kamu.
+4. **(Opsional) Filebrowser** untuk kelola file lewat browser — di setup penulis berjalan di port 8080.
+
+#### Alat 2 — pmOS Redmi 4X (server KontenHub)
+
+1. **Install Node.js 24+.** Di postmarketOS, Node.js 24 tersedia lewat paket bawaan distro (di alat penulis sudah terpasang v24.22.1). Cek: `node --version`.
+2. **Clone repository** (di setup penulis: `/root/konten-hub`).
+   ```bash
+   git clone https://github.com/androbuddiesgit/KontenHub.git /root/konten-hub
+   cd /root/konten-hub
+   ```
+3. **Mount NAS** — tambahkan ke `/etc/fstab` (sesuaikan IP STB dan kredensial):
+   ```fstab
+   //192.168.88.4/nas /mnt/nas cifs credentials=/root/.nas-credentials,vers=3.0,nofail,x-systemd.automount 0 0
+   ```
+   Buat `/root/.nas-credentials` (hak akses `600`) berisi:
+   ```text
+   username=nas
+   password=<PASSWORD_USER_NAS>
+   ```
+   Lalu:
+   ```bash
+   mount -a
+   ls /mnt/nas
+   ```
+   Harus menampilkan isi NAS (folder `videos`, `konten-hub`).
+4. **Siapkan `.env` dan `users.json`** — sama seperti Jalur B langkah 4–5, tapi:
+   ```env
+   PORT=8090
+   NAS_ROOT=/mnt/nas
+   ```
+5. **Systemd service** `/etc/systemd/system/konten-hub.service` (contoh dari setup penulis — sesuaikan path Node & folder clone kamu):
+   ```ini
+   [Unit]
+   Description=KontenHub content-management app
+   After=network-online.target mnt-nas.mount
+   Wants=network-online.target
+
+   [Service]
+   Type=simple
+   User=root
+   WorkingDirectory=/root/konten-hub
+   ExecStart=/usr/sbin/node /root/konten-hub/server.js
+   Restart=on-failure
+   RestartSec=5
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+   Lalu:
+   ```bash
+   systemctl daemon-reload
+   systemctl enable --now konten-hub.service
+   systemctl status konten-hub.service
+   ```
+   > `After=mnt-nas.mount` memastikan service baru jalan setelah NAS ter-mount. Tanpa ini, server bisa start duluan lalu gagal membaca video.
+6. **Buka dashboard:** `http://<IP-server>:8090` (di setup penulis via Tailscale `100.71.126.118:8090`).
+
+---
+
+### Jalur C — Server + NAS Apa Pun
+
+Sama seperti **Jalur B** untuk servernya, ditambah mount NAS seperti **Jalur A langkah 3** — ganti alamat share dengan NAS kamu (NAS pabrikan, folder share Windows/Linux, dsb.). Isi `NAS_ROOT` dengan path mount-nya. Tidak ada yang spesifik ke STB/pmOS di jalur ini.
+
+---
+
+### File `.env` & `NAS_ROOT` — Penjelasan Singkat
+
+- `NAS_ROOT` = folder akar penyimpanan KontenHub. Di dalamnya aplikasi memakai 2 subfolder: `konten-hub/` (data: antrean, destinasi, agen, chat, tugas) dan `videos/` (video final per seri).
+- Jalur B: `NAS_ROOT=/opt/konten-hub/data` (folder lokal).
+- Jalur A/C: `NAS_ROOT=/mnt/nas` (path mount NAS).
+- **Pindah jalur = pindahkan isi folder data, ubah `NAS_ROOT`, restart server.** Tidak perlu install ulang.
+
+---
+
+### Opsional — Boleh Dilewati
+
+| Komponen | Kalau dipasang | Kalau dilewati |
+|---|---|---|
+| **OmniRoute (otak AI)** | AI caption, `@ai` Co-Manager, riset tren, morning brief jalan | Posting manual, jadwal, dan antrean tetap jalan normal. Isi `OMNIROUTE_BASE_URL`, `OMNIROUTE_API_KEY`, `AI_MODEL` di `.env` (endpoint OpenAI-compatible; di setup penulis: OmniRoute di port 20128). Detail: [Integrasi Opsional](#-integrasi-opsional-telegram--ai-co-manager). |
+| **Telegram bot** | Notifikasi + tombol Approve / Revisi dari Telegram | Approval tetap bisa lewat dashboard web. Isi `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`. |
+| **Cloudflare Tunnel** | Dashboard & NAS bisa diakses dari internet lewat domain sendiri | Akses hanya dari LAN / Tailscale. |
+| **Tailscale** | Akses antar alat dari mana saja + polling agen aman dari Bot Fight Mode | Cukup LAN kalau semua alat satu jaringan. |
+| **Blogger** | Posting artikel ke Blogger | Tidak ada efek ke YouTube/Facebook. Isi `BLOGGER_REFRESH_TOKEN` + `BLOGGER_BLOG_ID` di `.env`. |
+| **Google Drive (fallback)** | Video diambil dari Drive kalau tidak ada di NAS/lokal | Video wajib ada di NAS/lokal. Isi `DRIVE_MANIFEST_PATH`, `DRIVE_REFRESH_TOKEN`, `DRIVE_CLIENT_ID`, `DRIVE_CLIENT_SECRET` di `.env`. |
+
+---
+
+### Checklist Verifikasi Akhir
+
+- [ ] `node --version` ≥ v24.
+- [ ] Server jalan: buka `http://<IP-server>:8090`, halaman login muncul.
+- [ ] Login owner berhasil.
+- [ ] Penyimpanan terbaca: taruh 1 video test di folder `videos/` (Jalur B: folder lokal; Jalur A/C: NAS) — muncul di menu Konten.
+- [ ] Buat 1 job test (status `pending_approval`) — antrean tampil di Jadwal.
+- [ ] (Jalur A/C) `ls /mnt/nas` dari server menampilkan isi NAS; restart server lalu cek mount tetap ada.
+- [ ] (Opsional) Telegram / OmniRoute terhubung — cek status di menu Pengaturan.
+
+---
+
+### Troubleshooting
+
+1. **Video gagal diposting, log menyebut `EACCES` / permission denied** — File video di NAS kemungkinan milik `root:root` mode `640` (mis. habis di-`scp` sebagai root), sedangkan server membaca NAS sebagai user `nas`. Perbaiki: `chmod 644 <file>` (atau `chown nas:nas <file>`), lalu retry job. Aturan: setiap file baru yang di-copy ke NAS harus `644` / milik `nas`.
+2. **Mount SMB gagal / `/mnt/nas` kosong** — Cek STB menyala & Samba jalan; cek user `nas` dan isi `/root/.nas-credentials`; cek IP STB di `/etc/fstab`; lalu `mount -a` dan `systemctl status mnt-nas.mount`.
+3. **Dashboard tidak bisa dibuka** — Cek service: `systemctl status konten-hub` (atau jalankan manual `node server.js` untuk melihat error). Cek `PORT` di `.env` tidak bentrok: `ss -tlnp | grep 8090`.
+4. **Login owner gagal** — Cek `users.json` ada dan berizin `600`, dan password yang dipakai sama dengan yang di-hash saat pembuatan. Buat ulang `users.json` (Jalur B langkah 5) kalau perlu.
+5. **Agen AI selalu offline** — Agen tampil `● online` hanya bila polling `GET /api/agent/inbox` dengan Bearer token berhasil dalam 5 menit terakhir. Cek token, URL server (pakai IP LAN/Tailscale, bukan domain Cloudflare — bisa kena Bot Fight Mode), dan cron polling 3 menit. Detail: [AGENT-GUIDE.md](AGENT-GUIDE.md).
 
 ---
 
