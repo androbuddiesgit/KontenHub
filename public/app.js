@@ -168,7 +168,7 @@ function showSubtab(group, sub) {
     });
   }
   var map = {
-    content: ['channels', 'videos', 'create', 'bank', 'ai'],
+    content: ['channels', 'videos', 'create', 'bank', 'outlier', 'ai'],
     schedule: ['queue', 'calendar'],
     office: ['discussions', 'agents', 'tasks', 'messages'],
   };
@@ -1960,11 +1960,14 @@ function syncDynamicDropdowns() {
     }
     tBox.innerHTML = html;
   }
-  ['q-target', 'a-target', 'dr-target', 'cb-target', 'cb-new-target', 't-ai-target'].forEach(function (id) {
+  ['q-target', 'a-target', 'dr-target', 'cb-target', 'cb-new-target', 't-ai-target', 'yto-target'].forEach(function (id) {
     var sel = document.getElementById(id);
     if (!sel || !destinationsCache.length) return;
     var cur = sel.value;
-    var list = (id === 'a-target' || id === 'cb-new-target' || id === 't-ai-target') ? activeDests : destinationsCache;
+    var list = (id === 'yto-target')
+      ? activeDests.filter(function (d) { return d.platform === 'youtube'; })
+      : ((id === 'a-target' || id === 'cb-new-target' || id === 't-ai-target') ? activeDests : destinationsCache);
+    if (id === 'yto-target' && !list.length) list = activeDests;
     var prefix = (id === 'q-target' || id === 'cb-target') ? '<option value="">Semua target</option>' : '';
     sel.innerHTML = prefix + list.map(function (d) {
       return '<option value="' + esc(d.id) + '">' + esc(d.name) + ' (' + esc(d.id) + ')</option>';
@@ -1974,7 +1977,7 @@ function syncDynamicDropdowns() {
   });
 
   var activeAgents = agentsCache.filter(function (a) { return !a.disabled; });
-  ['o-to', 't-to', 'nd-owner'].forEach(function (id) {
+  ['o-to', 't-to', 'nd-owner', 'yto-assignee'].forEach(function (id) {
     var sel = document.getElementById(id);
     if (!sel || !activeAgents.length) return;
     var cur = sel.value;
@@ -1982,6 +1985,7 @@ function syncDynamicDropdowns() {
       return '<option value="' + esc(a.username) + '">' + esc(a.username) + ' (' + esc(a.display_name || a.role) + ')</option>';
     }).join('');
     if (cur) sel.value = cur;
+    if (id === 'yto-assignee' && !cur) onYtOutlierTargetChange();
   });
   var mb = document.getElementById('chatMentionBar');
   if (mb) {
@@ -3088,6 +3092,257 @@ function runMorningBriefNow(msgElId) {
     loadAiScheduleSettings();
     loadContentBank();
     pollNotifications();
+  }).catch(function (e) { if (msg) msg.textContent = 'Gagal: ' + (e.message || e); });
+}
+
+// ---- YouTube Outlier & Small-Channel Breakout Research ----
+var ytOutlierCache = [];
+var ytOutlierSuggestTimer = null;
+var ytOutlierAiCache = {}; // idx -> ideas[]
+
+function onYtOutlierSortChange() {
+  if (ytOutlierCache.length) runYtOutlierSearch(false);
+}
+
+function onYtOutlierTargetChange() {
+  var tSel = document.getElementById('yto-target');
+  var aSel = document.getElementById('yto-assignee');
+  if (!tSel || !aSel) return;
+  var dest = destinationsCache.find(function (d) { return d.id === tSel.value; });
+  var owner = (dest && dest.owner_agent) ? dest.owner_agent : 'vigay';
+  if (Array.prototype.some.call(aSel.options, function (o) { return o.value === owner; })) {
+    aSel.value = owner;
+  }
+}
+
+function onYtOutlierQueryInput() {
+  if (ytOutlierSuggestTimer) clearTimeout(ytOutlierSuggestTimer);
+  var q = (document.getElementById('yto-query') ? document.getElementById('yto-query').value : '').trim();
+  if (q.length < 2) {
+    var box = document.getElementById('yto-suggest-box');
+    if (box) { box.innerHTML = ''; box.classList.add('hidden'); }
+    return;
+  }
+  ytOutlierSuggestTimer = setTimeout(fetchYtOutlierSuggestions, 380);
+}
+
+function fetchYtOutlierSuggestions() {
+  var q = (document.getElementById('yto-query') ? document.getElementById('yto-query').value : '').trim();
+  var box = document.getElementById('yto-suggest-box');
+  if (!box) return;
+  if (!q) { box.innerHTML = ''; box.classList.add('hidden'); return; }
+  var reg = document.getElementById('yto-region') ? document.getElementById('yto-region').value : 'ID';
+  var hl = reg === 'US' ? 'en' : (reg === 'ID' ? 'id' : '');
+  api('/api/yt/suggest?q=' + encodeURIComponent(q) + '&gl=' + encodeURIComponent(reg) + '&hl=' + encodeURIComponent(hl))
+    .then(function (d) {
+      var list = (d && d.suggestions) || [];
+      if (!list.length) {
+        box.innerHTML = '<span class="muted" style="font-size:12px">Tidak ada saran pencarian YouTube untuk kata kunci ini.</span>';
+        box.classList.remove('hidden');
+        return;
+      }
+      box.innerHTML = '<span class="muted" style="font-size:12px;align-self:center">Saran YouTube:</span>' +
+        list.map(function (s, i) {
+          return '<button type="button" class="chat-chip" onclick="pickYtOutlierSuggestion(' + i + ')" data-sug="' + esc(s) + '">' + esc(s) + '</button>';
+        }).join('');
+      box.classList.remove('hidden');
+    }).catch(function () {});
+}
+
+function pickYtOutlierSuggestion(idx) {
+  var box = document.getElementById('yto-suggest-box');
+  if (!box) return;
+  var btns = box.querySelectorAll('button[data-sug]');
+  var btn = btns[idx];
+  if (!btn) return;
+  var val = btn.getAttribute('data-sug') || '';
+  var inp = document.getElementById('yto-query');
+  if (inp) inp.value = val;
+  runYtOutlierSearch(false);
+}
+
+function fmtCompactNum(n) {
+  var v = Number(n) || 0;
+  if (v >= 1000000) return (v / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
+  if (v >= 1000) return (v / 1000).toFixed(1).replace(/\.0$/, '') + 'K';
+  return String(v);
+}
+
+function runYtOutlierSearch(forceRefresh) {
+  var q = (document.getElementById('yto-query') ? document.getElementById('yto-query').value : '').trim();
+  var st = document.getElementById('yto-status');
+  var box = document.getElementById('yto-results');
+  if (!q) {
+    if (st) st.textContent = 'Masukkan kata kunci niche terlebih dahulu.';
+    return;
+  }
+  var payload = {
+    query: q,
+    duration: document.getElementById('yto-duration').value,
+    upload_date: document.getElementById('yto-upload-date').value,
+    order: document.getElementById('yto-order').value,
+    sort_by: document.getElementById('yto-sort').value,
+    max_subs: parseInt(document.getElementById('yto-max-subs').value || '0', 10) || 0,
+    min_views: parseInt(document.getElementById('yto-min-views').value || '0', 10) || 0,
+    region: document.getElementById('yto-region').value || '',
+    refresh: !!forceRefresh,
+  };
+  if (st) st.textContent = 'Mencari video outlier di YouTube Data API v3…';
+  if (box) box.innerHTML = '<div class="muted">Memindai hingga 50 video &amp; memeriksa jumlah subscriber channel…</div>';
+  ytOutlierAiCache = {};
+
+  api('/api/yt/outlier-search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).then(function (d) {
+    if (d.error) {
+      if (st) st.innerHTML = '<span class="bad">Gagal: ' + esc(d.error) + '</span>';
+      if (box) box.innerHTML = '';
+      return;
+    }
+    ytOutlierCache = d.items || [];
+    var quotaTxt = d.cached ? '⚡ Dari cache (0 unit)' : ('📡 Live API (' + (d.quota_cost || 102) + ' unit)');
+    if (st) {
+      st.innerHTML = 'Ditemukan <b>' + d.matched_count + '</b> video breakout dari <b>' + d.total_scanned +
+        '</b> video dipindai · ' + quotaTxt + ' · Sub &le; ' + (d.filters.max_subs || 'bebas') +
+        ' · Views &ge; ' + fmtCompactNum(d.filters.min_views);
+    }
+    renderYtOutlierResults();
+  }).catch(function (e) {
+    if (st) st.innerHTML = '<span class="bad">Error: ' + esc(e.message || e) + '</span>';
+    if (box) box.innerHTML = '';
+  });
+}
+
+function renderYtOutlierResults() {
+  var box = document.getElementById('yto-results');
+  if (!box) return;
+  if (!ytOutlierCache.length) {
+    box.innerHTML = '<div class="note">Tidak ada channel kecil yang cocok dengan batas Maks. Subscriber / Min. Views ini. Coba naikkan <b>Maks. Subscriber</b> (mis. 5000) atau turunkan <b>Min. Views</b> — ubah filter tidak memakan kuota tambahan (0 unit dari cache).</div>';
+    return;
+  }
+  box.innerHTML = ytOutlierCache.map(function (v, idx) {
+    var subLbl = v.hidden_subs ? 'Sub tersembunyi' : (fmtCompactNum(v.subscribers) + ' subs');
+    var ratioBadge = v.outlier_ratio != null
+      ? '<span class="badge ' + (v.outlier_ratio >= 10 ? 'b-posted' : 'b-queued') + '">🔥 ' + esc(v.outlier_ratio) + 'x Breakout</span>'
+      : '';
+    var pubWib = v.published_at_wib ? String(v.published_at_wib).slice(0, 10) : '-';
+    return '<div class="card" style="padding:12px;margin-bottom:10px">' +
+      '<div class="row" style="align-items:flex-start;gap:12px;flex-wrap:wrap">' +
+        (v.thumbnail ? '<a href="' + esc(v.url) + '" target="_blank" rel="noopener"><img src="' + esc(v.thumbnail) + '" alt="thumb" style="width:168px;max-width:100%;border-radius:8px;display:block"></a>' : '') +
+        '<div style="flex:1;min-width:220px">' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px">' +
+            '<span class="badge b-draft">' + esc(v.duration_label) + '</span>' +
+            '<span class="badge b-posted">👁 ' + esc(fmtCompactNum(v.views)) + ' views</span>' +
+            '<span class="badge b-pending">👤 ' + esc(subLbl) + '</span>' +
+            ratioBadge +
+          '</div>' +
+          '<a href="' + esc(v.url) + '" target="_blank" rel="noopener" style="font-weight:700;font-size:15px;color:var(--text);text-decoration:none">' + esc(v.title) + '</a>' +
+          '<div class="muted" style="font-size:12px;margin-top:4px">' +
+            'Channel: <a href="' + esc(v.channel_url || v.url) + '" target="_blank" rel="noopener">' + esc(v.channel_title) + '</a>' +
+            (v.channel_handle ? ' (' + esc(v.channel_handle) + ')' : '') +
+            ' · Upload: ' + esc(pubWib) + ' · Likes: ' + esc(fmtCompactNum(v.likes)) +
+          '</div>' +
+          '<div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap">' +
+            '<button type="button" class="primary" onclick="saveYtOutlierToBank(' + idx + ')">💡 Simpan ke Bank Konten</button>' +
+            '<button type="button" class="ghost" onclick="sendYtOutlierToTask(' + idx + ')">📋 Kirim Tugas Agen</button>' +
+            '<button type="button" class="ghost" onclick="adaptYtOutlierWithAi(' + idx + ')">✨ 3 Ide Adaptasi AI</button>' +
+          '</div>' +
+          '<div id="yto-item-msg-' + idx + '" class="muted" style="font-size:12px;margin-top:6px"></div>' +
+          '<div id="yto-ai-box-' + idx + '" style="margin-top:8px"></div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
+
+function saveYtOutlierToBank(idx) {
+  var v = ytOutlierCache[idx];
+  if (!v) return;
+  var target = document.getElementById('yto-target') ? document.getElementById('yto-target').value : 'yt-moodbyte';
+  var msg = document.getElementById('yto-item-msg-' + idx);
+  if (msg) msg.textContent = 'Menyimpan ke Bank Konten (' + target + ')…';
+  api('/api/yt/outlier-to-bank', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: target, video: v }),
+  }).then(function (d) {
+    if (d.error) { if (msg) msg.innerHTML = '<span class="bad">' + esc(d.error) + '</span>'; return; }
+    if (msg) msg.innerHTML = '<span class="ok">✓ Tersimpan di Bank Konten [' + esc(target) + '] (ID: ' + esc(d.item.id) + ')</span>';
+    loadContentBank();
+  }).catch(function (e) { if (msg) msg.textContent = 'Gagal: ' + (e.message || e); });
+}
+
+function sendYtOutlierToTask(idx) {
+  var v = ytOutlierCache[idx];
+  if (!v) return;
+  var target = document.getElementById('yto-target') ? document.getElementById('yto-target').value : 'yt-moodbyte';
+  var assignee = document.getElementById('yto-assignee') ? document.getElementById('yto-assignee').value : 'vigay';
+  var msg = document.getElementById('yto-item-msg-' + idx);
+  if (msg) msg.textContent = 'Membuat tugas untuk agen ' + assignee + '…';
+  api('/api/yt/outlier-to-task', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: target, assigned_to: assignee, video: v }),
+  }).then(function (d) {
+    if (d.error) { if (msg) msg.innerHTML = '<span class="bad">' + esc(d.error) + '</span>'; return; }
+    if (msg) msg.innerHTML = '<span class="ok">✓ Tugas dibuat untuk <b>' + esc(d.task.assigned_to) + '</b> (ID: ' + esc(d.task.id) + ')</span>';
+    pollNotifications();
+  }).catch(function (e) { if (msg) msg.textContent = 'Gagal: ' + (e.message || e); });
+}
+
+function adaptYtOutlierWithAi(idx) {
+  var v = ytOutlierCache[idx];
+  if (!v) return;
+  var target = document.getElementById('yto-target') ? document.getElementById('yto-target').value : 'yt-moodbyte';
+  var aiBox = document.getElementById('yto-ai-box-' + idx);
+  if (aiBox) aiBox.innerHTML = '<div class="muted">Otak AI sedang meramu 3 ide adaptasi orisinal sesuai rule ' + esc(target) + '…</div>';
+  api('/api/yt/outlier-ai-adapt', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: target, video: v }),
+  }).then(function (d) {
+    if (d.error) { if (aiBox) aiBox.innerHTML = '<div class="bad">Gagal AI: ' + esc(d.error) + '</div>'; return; }
+    var ideas = d.ideas || [];
+    ytOutlierAiCache[idx] = ideas;
+    if (aiBox) {
+      aiBox.innerHTML = '<div class="note" style="margin:0">' +
+        '<b>✨ 3 Ide Adaptasi Orisinal untuk ' + esc(d.target) + '</b> <span class="muted">(' + esc(d.model || 'AI') + ')</span>' +
+        ideas.map(function (it, j) {
+          return '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">' +
+            '<b>' + (j + 1) + '. ' + esc(it.title) + '</b>' +
+            '<div style="font-size:12px"><b>Hook:</b> ' + esc(it.hook) + '</div>' +
+            '<div class="muted" style="font-size:12px">' + esc(it.angle) + '</div>' +
+            '<button type="button" class="ghost" style="margin-top:4px" onclick="saveAiAdaptedOutlier(' + idx + ',' + j + ')">💡 Simpan Ide #' + (j + 1) + ' ke Bank Konten</button>' +
+          '</div>';
+        }).join('') +
+      '</div>';
+    }
+  }).catch(function (e) { if (aiBox) aiBox.innerHTML = '<div class="bad">Gagal: ' + esc(e.message || e) + '</div>'; });
+}
+
+function saveAiAdaptedOutlier(videoIdx, ideaIdx) {
+  var v = ytOutlierCache[videoIdx];
+  var list = ytOutlierAiCache[videoIdx] || [];
+  var it = list[ideaIdx];
+  if (!v || !it) return;
+  var msg = document.getElementById('yto-item-msg-' + videoIdx);
+  if (msg) msg.textContent = 'Menyimpan ide adaptasi #' + (ideaIdx + 1) + ' ke Bank Konten…';
+  api('/api/yt/outlier-to-bank', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target: it.target,
+      title: it.title,
+      hook: it.hook,
+      angle: it.angle,
+      video: v,
+    }),
+  }).then(function (d) {
+    if (d.error) { if (msg) msg.innerHTML = '<span class="bad">' + esc(d.error) + '</span>'; return; }
+    if (msg) msg.innerHTML = '<span class="ok">✓ Ide adaptasi #' + (ideaIdx + 1) + ' tersimpan di Bank Konten (ID: ' + esc(d.item.id) + ')</span>';
+    loadContentBank();
   }).catch(function (e) { if (msg) msg.textContent = 'Gagal: ' + (e.message || e); });
 }
 

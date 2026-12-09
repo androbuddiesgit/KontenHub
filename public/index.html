@@ -84,6 +84,7 @@
           <button data-subtab="videos">🎬 Video NAS</button>
           <button data-subtab="create">➕ Buat Job</button>
           <button data-subtab="bank">💡 Bank Konten</button>
+          <button data-subtab="outlier">🎯 Riset Outlier YT</button>
           <button data-subtab="ai">✨ AI Caption</button>
         </div>
 
@@ -326,6 +327,97 @@
               </div>
             </details>
             <div id="contentBankList" class="muted" style="margin-top:12px">memuat…</div>
+          </div>
+        </div>
+
+        <!-- 2e. Riset Outlier YouTube (Channel Kecil, Views Tinggi) -->
+        <div id="sub-content-outlier" class="hidden">
+          <div class="card">
+            <h2 style="margin:0">🎯 Riset Outlier YouTube (Channel Kecil, Views Tinggi)</h2>
+            <p class="muted" style="margin:4px 0 12px">Cari kata kunci niche → pilih saran pencarian teratas YouTube (0 kuota) → filter durasi, tanggal upload, &amp; batas subscriber (mis. &le; 2.000 sub tapi views ribuan/jutaan) → simpan ke Bank Konten atau kirim jadi Tugas agen YouTube.</p>
+
+            <div class="row" style="align-items:flex-end">
+              <div style="flex:2;min-width:220px">
+                <label>Kata Kunci Niche YouTube</label>
+                <input id="yto-query" placeholder="Ketik niche (cth: Dangdut, AI tutorial, Persib, retro motivation)" oninput="onYtOutlierQueryInput()" onkeydown="if(event.key==='Enter'){event.preventDefault();runYtOutlierSearch(false);}">
+              </div>
+              <div style="min-width:130px">
+                <label>Region</label>
+                <select id="yto-region" onchange="fetchYtOutlierSuggestions()">
+                  <option value="ID" selected>Indonesia (ID)</option>
+                  <option value="US">United States (US)</option>
+                  <option value="">Global</option>
+                </select>
+              </div>
+              <button class="ghost" type="button" onclick="fetchYtOutlierSuggestions()">💡 Saran YT</button>
+              <button class="primary" type="button" onclick="runYtOutlierSearch(false)">🔍 Cari Outlier</button>
+            </div>
+
+            <div id="yto-suggest-box" class="row hidden" style="margin-top:8px;gap:6px;flex-wrap:wrap"></div>
+
+            <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
+              <div style="flex:1;min-width:165px">
+                <label>Duration</label>
+                <select id="yto-duration">
+                  <option value="long" selected>Over 20 Menit (Long)</option>
+                  <option value="short">&le; 3 Menit (Shorts)</option>
+                  <option value="medium">4 – 20 Menit (Medium)</option>
+                  <option value="any">Semua Durasi</option>
+                </select>
+              </div>
+              <div style="flex:1;min-width:155px">
+                <label>Upload Date</label>
+                <select id="yto-upload-date">
+                  <option value="this_month" selected>Bulan Ini (30 hari)</option>
+                  <option value="this_week">Minggu Ini (7 hari)</option>
+                  <option value="3_months">3 Bulan Terakhir</option>
+                  <option value="this_year">Tahun Ini</option>
+                  <option value="any">Semua Waktu</option>
+                </select>
+              </div>
+              <div style="flex:1;min-width:165px">
+                <label>Prioritize (API Order)</label>
+                <select id="yto-order">
+                  <option value="viewCount" selected>Popularity (Views)</option>
+                  <option value="relevance">Relevance</option>
+                  <option value="date">Terbaru (Date)</option>
+                </select>
+              </div>
+              <div style="flex:1;min-width:165px">
+                <label>Urutkan Hasil</label>
+                <select id="yto-sort" onchange="onYtOutlierSortChange()">
+                  <option value="views" selected>Views Terbanyak</option>
+                  <option value="ratio">Breakout Ratio (Views &divide; Subs)</option>
+                  <option value="newest">Upload Terbaru</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap;align-items:flex-end">
+              <div style="width:155px">
+                <label>Maks. Subscriber (0 = bebas)</label>
+                <input id="yto-max-subs" type="number" min="0" step="100" value="2000">
+              </div>
+              <div style="width:155px">
+                <label>Min. Views</label>
+                <input id="yto-min-views" type="number" min="0" step="500" value="1000">
+              </div>
+              <div style="flex:1;min-width:190px">
+                <label>Target Channel YT (Bank/Tugas)</label>
+                <select id="yto-target" onchange="onYtOutlierTargetChange()"></select>
+              </div>
+              <div style="width:170px">
+                <label>Agen Penerima Tugas</label>
+                <select id="yto-assignee"></select>
+              </div>
+              <button class="ghost" type="button" onclick="runYtOutlierSearch(true)" title="Paksa ambil data baru dari YouTube API (102 unit)">↻ Segarkan API</button>
+            </div>
+
+            <div class="note" style="margin-top:10px;font-size:12px">
+              <b>Hemat kuota YouTube API v3:</b> 1 pencarian baru = <b>102 unit</b> (50 video) dari 10.000 unit/hari. Mengubah <i>Maks. Subscriber</i>, <i>Min. Views</i>, atau <i>Urutkan Hasil</i> dalam 30 menit memakai <b>cache lokal (0 unit)</b>.
+            </div>
+            <div id="yto-status" class="muted" style="margin-top:8px"></div>
+            <div id="yto-results" style="margin-top:12px"></div>
           </div>
         </div>
 

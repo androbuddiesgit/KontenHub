@@ -86,7 +86,7 @@ test.after(async () => {
 });
 
 test('1. Static syntax & frontend HTML/CSS/JS integrity (6-menu UX)', () => {
-  for (const rel of ['server.js', 'lib/config.js', 'lib/auth.js', 'lib/http-utils.js', 'lib/store.js', 'lib/schedule.js', 'lib/telegram-bot.js', 'lib/integrations.js', 'lib/blogger.js', 'lib/content-gate.js', 'lib/drive-fallback.js', 'lib/ai-tools.js', 'lib/worker.js', 'public/app.js']) {
+  for (const rel of ['server.js', 'lib/config.js', 'lib/auth.js', 'lib/http-utils.js', 'lib/store.js', 'lib/schedule.js', 'lib/telegram-bot.js', 'lib/integrations.js', 'lib/blogger.js', 'lib/yt-outlier.js', 'lib/content-gate.js', 'lib/drive-fallback.js', 'lib/ai-tools.js', 'lib/worker.js', 'public/app.js']) {
     const code = fs.readFileSync(path.join(__dirname, rel), 'utf8');
     new vm.Script(code, { filename: rel });
   }
@@ -2080,4 +2080,241 @@ test('21. 4X Performance Optimizations (Gzip, Static RAM Cache + 304, NAS Dir Ca
   assert.equal(perfRes.json.gzip_enabled, true);
   assert.ok(perfRes.json.memory_mb && perfRes.json.memory_mb.rss > 0);
   assert.ok(perfRes.json.cache && perfRes.json.cache.dir_hits >= 1);
+});
+
+test('22. YouTube Outlier Research (Suggest 0 Quota, API v3 Filter Duration/Date/Popularity/MaxSubs, Cache 0u, Save Bank, Task & AI Adapt)', async () => {
+  const http = require('http');
+  const { clearYtOutlierCache, parseIsoDurationSec, formatDurationLabel } = require('./lib/yt-outlier');
+
+  assert.equal(parseIsoDurationSec('PT1H2M30S'), 3750);
+  assert.equal(parseIsoDurationSec('PT21M5S'), 1265);
+  assert.equal(parseIsoDurationSec('PT2M55S'), 175);
+  assert.equal(formatDurationLabel(1265), '21:05');
+  assert.equal(formatDurationLabel(3750), '1:02:30');
+
+  const yCookie = (await loginAs('yogi', 'yogi-pass')).cookie;
+  const searchCalls = [];
+
+  const mockYt = http.createServer((mreq, mres) => {
+    const u = new URL(mreq.url, 'http://127.0.0.1');
+    if (u.pathname === '/suggest') {
+      const q = u.searchParams.get('q') || '';
+      mres.writeHead(200, { 'Content-Type': 'application/json' });
+      return mres.end(JSON.stringify([q, [q + ' koplo', q + ' hits 2026', q + ' terbaru']]));
+    }
+    if (u.pathname === '/yt/v3/search') {
+      searchCalls.push(Object.fromEntries(u.searchParams.entries()));
+      const dur = u.searchParams.get('videoDuration') || 'any';
+      mres.writeHead(200, { 'Content-Type': 'application/json' });
+      if (dur === 'short') {
+        return mres.end(JSON.stringify({
+          items: [
+            { id: { videoId: 'vid-short-ok' } },
+            { id: { videoId: 'vid-short-too-long' } },
+          ],
+        }));
+      }
+      return mres.end(JSON.stringify({
+        items: [
+          { id: { videoId: 'vid-breakout-1' } },
+          { id: { videoId: 'vid-breakout-2' } },
+          { id: { videoId: 'vid-big-ch' } },
+          { id: { videoId: 'vid-too-short-for-long' } },
+        ],
+      }));
+    }
+    if (u.pathname === '/yt/v3/videos') {
+      const ids = (u.searchParams.get('id') || '').split(',');
+      const catalog = {
+        'vid-breakout-1': {
+          id: 'vid-breakout-1',
+          snippet: { title: 'Tutorial AI Agent Lengkap Pemula 2026', channelId: 'ch-small-1', channelTitle: 'Belajar AI Kecil', publishedAt: new Date(Date.now() - 5 * 86400000).toISOString(), thumbnails: { medium: { url: 'https://i.ytimg.com/vi/vid-breakout-1/mqdefault.jpg' } } },
+          statistics: { viewCount: '120000', likeCount: '4500', commentCount: '210' },
+          contentDetails: { duration: 'PT25M10S' },
+        },
+        'vid-breakout-2': {
+          id: 'vid-breakout-2',
+          snippet: { title: 'Cara Otomasi Konten Tanpa Coding', channelId: 'ch-small-2', channelTitle: 'Kreator Baru', publishedAt: new Date(Date.now() - 10 * 86400000).toISOString(), thumbnails: { medium: { url: 'https://i.ytimg.com/vi/vid-breakout-2/mqdefault.jpg' } } },
+          statistics: { viewCount: '85000', likeCount: '3100', commentCount: '95' },
+          contentDetails: { duration: 'PT22M00S' },
+        },
+        'vid-big-ch': {
+          id: 'vid-big-ch',
+          snippet: { title: 'Video Channel Besar 50K Sub', channelId: 'ch-big', channelTitle: 'Mega Channel', publishedAt: new Date(Date.now() - 3 * 86400000).toISOString() },
+          statistics: { viewCount: '900000', likeCount: '20000', commentCount: '500' },
+          contentDetails: { duration: 'PT35M00S' },
+        },
+        'vid-too-short-for-long': {
+          id: 'vid-too-short-for-long',
+          snippet: { title: 'Video 5 Menit Nyasar', channelId: 'ch-small-1', channelTitle: 'Belajar AI Kecil', publishedAt: new Date(Date.now() - 2 * 86400000).toISOString() },
+          statistics: { viewCount: '50000', likeCount: '1000', commentCount: '20' },
+          contentDetails: { duration: 'PT5M00S' },
+        },
+        'vid-short-ok': {
+          id: 'vid-short-ok',
+          snippet: { title: 'Retro Pixel Motivation 60s', channelId: 'ch-small-1', channelTitle: 'Belajar AI Kecil', publishedAt: new Date(Date.now() - 4 * 86400000).toISOString() },
+          statistics: { viewCount: '42000', likeCount: '1800', commentCount: '44' },
+          contentDetails: { duration: 'PT58S' },
+        },
+        'vid-short-too-long': {
+          id: 'vid-short-too-long',
+          snippet: { title: 'Video 3.5 Menit Lewat Batas Shorts 3m', channelId: 'ch-small-1', channelTitle: 'Belajar AI Kecil', publishedAt: new Date(Date.now() - 4 * 86400000).toISOString() },
+          statistics: { viewCount: '99000', likeCount: '2000', commentCount: '50' },
+          contentDetails: { duration: 'PT3M30S' },
+        },
+      };
+      mres.writeHead(200, { 'Content-Type': 'application/json' });
+      return mres.end(JSON.stringify({ items: ids.map(id => catalog[id]).filter(Boolean) }));
+    }
+    if (u.pathname === '/yt/v3/channels') {
+      mres.writeHead(200, { 'Content-Type': 'application/json' });
+      return mres.end(JSON.stringify({
+        items: [
+          { id: 'ch-small-1', snippet: { title: 'Belajar AI Kecil', customUrl: '@belajaraikecil' }, statistics: { subscriberCount: '1800', hiddenSubscriberCount: false } },
+          { id: 'ch-small-2', snippet: { title: 'Kreator Baru', customUrl: '@kreatorbaru' }, statistics: { subscriberCount: '900', hiddenSubscriberCount: false } },
+          { id: 'ch-big', snippet: { title: 'Mega Channel', customUrl: '@megachannel' }, statistics: { subscriberCount: '50000', hiddenSubscriberCount: false } },
+        ],
+      }));
+    }
+    if (u.pathname === '/omni/v1/chat/completions' && mreq.method === 'POST') {
+      mres.writeHead(200, { 'Content-Type': 'application/json' });
+      return mres.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify([
+              { title: 'Build Your First Free AI Agent in 20 Minutes', hook: 'No Coding Required', angle: 'Step-by-step practical guide adapting the breakout format for beginner tech audiences.' },
+              { title: 'Why Small AI Workflows Beat Big Tools', hook: 'Small Beats Big', angle: 'Comparing lightweight self-hosted automations against heavy paid SaaS platforms.' },
+              { title: 'Daily AI Routine That Saves 2 Hours', hook: 'Save Two Hours Daily', angle: 'Concrete workflow breakdown inspired by high-retention beginner AI tutorials.' },
+            ]),
+          },
+        }],
+      }));
+    }
+    mres.writeHead(404);
+    mres.end('{}');
+  });
+  await new Promise(resolve => mockYt.listen(0, '127.0.0.1', resolve));
+  const mPort = mockYt.address().port;
+
+  const prevApi = CFG.YT_API_BASE;
+  const prevSug = CFG.YT_SUGGEST_URL;
+  const prevKey = CFG.YT_API_KEY;
+  const prevOmni = CFG.OMNIROUTE_BASE_URL;
+  CFG.YT_API_BASE = 'http://127.0.0.1:' + mPort + '/yt/v3';
+  CFG.YT_SUGGEST_URL = 'http://127.0.0.1:' + mPort + '/suggest';
+  CFG.YT_API_KEY = 'mock-yt-api-key';
+  CFG.OMNIROUTE_BASE_URL = 'http://127.0.0.1:' + mPort + '/omni/v1';
+  clearYtOutlierCache();
+
+  try {
+    // 1) YouTube Autocomplete Suggest (0 kuota + cache)
+    const sug1 = await req('/api/yt/suggest?q=dangdut&gl=ID&hl=id', { cookie: yCookie });
+    assert.equal(sug1.status, 200);
+    assert.equal(sug1.json.cached, false);
+    assert.deepEqual(sug1.json.suggestions, ['dangdut koplo', 'dangdut hits 2026', 'dangdut terbaru']);
+
+    const sug2 = await req('/api/yt/suggest?q=dangdut&gl=ID&hl=id', { cookie: yCookie });
+    assert.equal(sug2.status, 200);
+    assert.equal(sug2.json.cached, true);
+
+    // 2) Outlier Search: Long (>20m) + This Month + Popularity + Max Subs 2000
+    const out1 = await req('/api/yt/outlier-search', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: 'AI tutorial',
+        duration: 'long',
+        upload_date: 'this_month',
+        order: 'viewCount',
+        max_subs: 2000,
+        min_views: 1000,
+        region: 'ID',
+      }),
+    });
+    assert.equal(out1.status, 200);
+    assert.equal(out1.json.cached, false);
+    assert.equal(out1.json.quota_cost, 102);
+    assert.equal(out1.json.matched_count, 2, 'Hanya 2 channel <=2000 sub & >=20 menit yang boleh lolos');
+    assert.equal(out1.json.items[0].video_id, 'vid-breakout-1');
+    assert.equal(out1.json.items[1].video_id, 'vid-breakout-2');
+    assert.ok(searchCalls[0].publishedAfter, 'upload_date=this_month wajib kirim publishedAfter');
+    assert.equal(searchCalls[0].videoDuration, 'long');
+    assert.equal(searchCalls[0].order, 'viewCount');
+
+    // 3) Ubah max_subs -> 1500 & sort_by -> ratio: WAJIB pakai cache (0 unit kuota) & hanya ch-small-2 (900 sub) lolos!
+    const out2 = await req('/api/yt/outlier-search', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: 'AI tutorial',
+        duration: 'long',
+        upload_date: 'this_month',
+        order: 'viewCount',
+        sort_by: 'ratio',
+        max_subs: 1500,
+        min_views: 1000,
+        region: 'ID',
+      }),
+    });
+    assert.equal(out2.status, 200);
+    assert.equal(out2.json.cached, true);
+    assert.equal(out2.json.quota_cost, 0);
+    assert.equal(out2.json.matched_count, 1);
+    assert.equal(out2.json.items[0].video_id, 'vid-breakout-2');
+    assert.equal(out2.json.items[0].outlier_ratio, 94.4);
+
+    // 4) Filter Shorts (<= 3 menit = 180 detik)
+    const outShort = await req('/api/yt/outlier-search', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: 'retro motivation',
+        duration: 'short',
+        upload_date: 'this_month',
+        order: 'viewCount',
+        max_subs: 2000,
+        min_views: 1000,
+      }),
+    });
+    assert.equal(outShort.status, 200);
+    assert.equal(outShort.json.matched_count, 1, 'Video 3m30s harus tersaring keluar dari mode Shorts <=3 menit');
+    assert.equal(outShort.json.items[0].video_id, 'vid-short-ok');
+
+    // 5) Simpan ke Bank Konten + tolak duplikat (409)
+    const toBank = await req('/api/yt/outlier-to-bank', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'yt-askhila', video: out1.json.items[0] }),
+    });
+    assert.equal(toBank.status, 201);
+    assert.equal(toBank.json.item.source_valid, true);
+    assert.equal(toBank.json.item.source_url, 'https://www.youtube.com/watch?v=vid-breakout-1');
+
+    const dupBank = await req('/api/yt/outlier-to-bank', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'yt-askhila', video: out1.json.items[0] }),
+    });
+    assert.equal(dupBank.status, 409);
+
+    // 6) Kirim jadi Tugas ke Agen YT (vigay)
+    const toTask = await req('/api/yt/outlier-to-task', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'yt-moodbyte', video: outShort.json.items[0] }),
+    });
+    assert.equal(toTask.status, 201);
+    assert.equal(toTask.json.task.assigned_to, 'vigay');
+    assert.match(toTask.json.task.description, /vid-short-ok/);
+
+    // 7) Minta 3 Ide Adaptasi AI (OmniRoute)
+    const aiAdapt = await req('/api/yt/outlier-ai-adapt', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'yt-moodbyte', video: out1.json.items[0] }),
+    });
+    assert.equal(aiAdapt.status, 200);
+    assert.equal(aiAdapt.json.ideas.length, 3);
+    assert.equal(aiAdapt.json.ideas[0].source_url, 'https://www.youtube.com/watch?v=vid-breakout-1');
+  } finally {
+    CFG.YT_API_BASE = prevApi;
+    CFG.YT_SUGGEST_URL = prevSug;
+    CFG.YT_API_KEY = prevKey;
+    CFG.OMNIROUTE_BASE_URL = prevOmni;
+    clearYtOutlierCache();
+    mockYt.close();
+  }
 });
