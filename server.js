@@ -45,6 +45,9 @@ const {
 const {
   bloggerAuthUrl, bloggerExchangeAuthCode, discoverBloggerBlogs, markdownToHtml,
 } = require('./lib/blogger');
+const {
+  fetchYtSuggestions, searchYtOutliers, buildOutlierBankItem, adaptOutlierIdeaWithAi,
+} = require('./lib/yt-outlier');
 const { getNextSlots, findSlotConflict, findSimilarThemes } = require('./lib/schedule');
 const { approveJobAction, requestJobRevisionAction, unapproveJobAction, startTelegramPoller } = require('./lib/telegram-bot');
 const {
@@ -1260,6 +1263,120 @@ route('POST', '/api/yt/comments/:id/reply', async (req, res, ctx) => {
     sendJson(res, 200, { ok: true, id: d.id });
   } catch (e) {
     sendJson(res, e.status || 500, { error: String(e.message || e), needs_reauth: !!e.needs_reauth });
+  }
+});
+
+// YouTube Outlier & Small-Channel Breakout Research (Suggest 0 kuota + API v3 102 unit + Bank Konten + Tugas Agen)
+route('GET', '/api/yt/suggest', async (req, res, ctx) => {
+  const q = ctx.url.searchParams.get('q') || '';
+  const hl = ctx.url.searchParams.get('hl') || 'id';
+  const gl = ctx.url.searchParams.get('gl') || 'ID';
+  try {
+    const out = await fetchYtSuggestions(q, { hl, gl });
+    sendJson(res, 200, out);
+  } catch (e) {
+    sendJson(res, 502, { error: String((e && e.message) || e), suggestions: [] });
+  }
+});
+
+route('POST', '/api/yt/outlier-search', async (req, res, ctx) => {
+  const body = await readBody(req);
+  try {
+    const out = await searchYtOutliers(body);
+    logActivity(ctx.user, 'yt_outlier_search', '"' + out.query + '" (' + out.filters.duration + ', ' + out.filters.upload_date + ', maxSub=' + out.filters.max_subs + ') -> ' + out.matched_count + '/' + out.total_scanned + (out.cached ? ' [cache]' : ' [102u]'));
+    sendJson(res, 200, out);
+  } catch (e) {
+    sendJson(res, e.status || 502, { error: String((e && e.message) || e), needs_reauth: !!(e && e.needs_reauth) });
+  }
+});
+
+route('POST', '/api/yt/outlier-to-bank', async (req, res, ctx) => {
+  const body = await readBody(req);
+  const video = body.video && typeof body.video === 'object' ? body.video : body;
+  const target = String(body.target || 'yt-moodbyte').trim();
+  if (!video || !String(body.title || video.title || '').trim()) {
+    return sendJson(res, 400, { error: 'data video outlier (title) wajib diisi' });
+  }
+  const built = buildOutlierBankItem(video, target, body.title, body.angle);
+  if (body.hook) built.hook = String(body.hook).trim().slice(0, 120);
+  const gate = evaluateContentIdea(built, {
+    existingIdeas: listContentBank({ status: 'all' }),
+    existingJobs: listJobs(),
+    target,
+  });
+  const payload = Object.assign({}, built, {
+    target,
+    status: gate.status === 'rejected' ? 'idea' : gate.status,
+    confidence: gate.confidence === 'rendah' && built.source_url ? 'sedang' : gate.confidence,
+    fact_status: gate.fact_status,
+    source_valid: true,
+    source_name: built.source_name,
+    source_trend: built.source_name,
+    source_url: built.source_url,
+    research_date: built.research_date,
+    data_date: built.research_date,
+    flags: gate.flags,
+    notes: built.notes + (gate.reject_reason ? (' | catatan_gate: ' + gate.reject_reason) : ''),
+  });
+  // Jika duplikat di Bank Konten, tolak 409 agar tetap rapi
+  if (gate.flags && gate.flags.some(f => /duplikat/i.test(f))) {
+    return sendJson(res, 409, { error: 'ide outlier serupa sudah ada di Bank Konten atau antrean (' + gate.reject_reason + ')', gate });
+  }
+  const saved = addContentBankItems([payload], ctx.user);
+  if (!saved.length) return sendJson(res, 409, { error: 'ide dengan judul & target tersebut sudah ada di Bank Konten' });
+  logActivity(ctx.user, 'yt_outlier_to_bank', saved[0].id + ' [' + target + '] ' + saved[0].title);
+  sendJson(res, 201, { item: saved[0], gate });
+});
+
+route('POST', '/api/yt/outlier-to-task', async (req, res, ctx) => {
+  const body = await readBody(req);
+  const video = body.video && typeof body.video === 'object' ? body.video : body;
+  const target = String(body.target || 'yt-moodbyte').trim();
+  const title = String(body.title || (video && video.title) || '').trim();
+  if (!title) return sendJson(res, 400, { error: 'judul referensi video wajib diisi' });
+  const dest = getDestination(target);
+  const assignee = String(body.assigned_to || (dest && dest.owner_agent) || 'vigay').trim().toLowerCase();
+  const views = Number((video && video.views) || 0);
+  const subs = video && video.subscribers != null ? Number(video.subscribers) : null;
+  const ratio = video && video.outlier_ratio != null ? video.outlier_ratio : null;
+  const descLines = [
+    'Riset & adaptasi video outlier YouTube untuk destinasi: ' + target,
+    'Judul Referensi: ' + title,
+    'Channel: ' + String((video && video.channel_title) || '-') + (subs != null ? (' (' + subs + ' subs)') : ' (sub tersembunyi)'),
+    'Performa: ' + views + ' views' + (ratio != null ? (' — Outlier ' + ratio + 'x') : '') + ' | Durasi: ' + String((video && video.duration_label) || '-'),
+    'URL Referensi: ' + String((video && video.url) || '-'),
+  ];
+  if (body.note) descLines.push('Catatan: ' + String(body.note).trim());
+  const task = addTask({
+    title: '[Outlier YT] ' + title.slice(0, 120),
+    description: descLines.join('\n'),
+    assigned_to: assignee,
+    priority: ['low', 'normal', 'high'].includes(body.priority) ? body.priority : 'normal',
+    category: 'research',
+    target,
+    source_url: String((video && video.url) || ''),
+  }, ctx.user);
+  logActivity(ctx.user, 'yt_outlier_to_task', task.id + ' -> ' + assignee + ' (' + target + ')');
+  if (assignee && assignee !== ctx.user) {
+    triggerAgentWebhookAsync(assignee, 'task_assigned', {
+      from: ctx.user,
+      summary: 'Tugas riset outlier YT baru untuk ' + target + ': ' + title.slice(0, 90),
+      data: { task_id: task.id, target, video_url: String((video && video.url) || '') },
+    });
+  }
+  sendJson(res, 201, { task });
+});
+
+route('POST', '/api/yt/outlier-ai-adapt', async (req, res, ctx) => {
+  const body = await readBody(req);
+  const video = body.video && typeof body.video === 'object' ? body.video : body;
+  const target = String(body.target || 'yt-moodbyte').trim();
+  try {
+    const out = await adaptOutlierIdeaWithAi(video, target, ctx.user);
+    logActivity(ctx.user, 'yt_outlier_ai_adapt', target + ' <- ' + String((video && video.title) || '').slice(0, 80));
+    sendJson(res, 200, out);
+  } catch (e) {
+    sendJson(res, e.status || 502, { error: String((e && e.message) || e) });
   }
 });
 
