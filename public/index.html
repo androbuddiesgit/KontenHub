@@ -402,6 +402,14 @@
                 <label>Min. Views</label>
                 <input id="yto-min-views" type="number" min="0" step="500" value="1000">
               </div>
+              <div style="width:175px">
+                <label>Kedalaman Scan</label>
+                <select id="yto-pages">
+                  <option value="1" selected>50 video (1 hal · 102u)</option>
+                  <option value="2">100 video (2 hal · 204u)</option>
+                  <option value="3">150 video (3 hal · 306u)</option>
+                </select>
+              </div>
               <div style="flex:1;min-width:190px">
                 <label>Target Channel YT (Bank/Tugas)</label>
                 <select id="yto-target" onchange="onYtOutlierTargetChange()"></select>
@@ -549,10 +557,13 @@
                 <option value="pending_approval">Menunggu Approval</option>
                 <option value="draft">Draft</option>
                 <option value="queued">Queued</option>
+                <option value="uploading">Uploading (Pre-upload)</option>
+                <option value="scheduled_on_platform">Terjadwal di Platform</option>
                 <option value="posting">Posting</option>
                 <option value="posted">Posted</option>
                 <option value="posted_unverified">Posted (Unverified)</option>
                 <option value="failed">Failed</option>
+                <option value="cancelled">Dibatalkan</option>
                 <option value="dry_run_ok">Dry Run OK</option>
               </select>
               <button class="ghost" onclick="loadJobs()">↻ Refresh</button>
@@ -814,6 +825,16 @@
           </div>
           <div id="tokenHealthBox" class="muted" style="margin-top:10px">memuat…</div>
           <div id="tokenHealthOauthBox" style="margin-top:8px"></div>
+        </div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between">
+            <div>
+              <h2 style="margin:0">📊 Kuota YouTube Data API v3 (Reset Tengah Malam PT)</h2>
+              <p class="muted" style="margin:4px 0 0"><code>videos.insert</code> = 1.600 unit · Cadangan aman 1.800 unit agar pre-upload tidak mengganggu upload lain hari ini.</p>
+            </div>
+            <button class="ghost" onclick="loadYtQuota()">↻ Refresh Kuota</button>
+          </div>
+          <div id="ytQuotaBox" class="muted" style="margin-top:10px">memuat…</div>
         </div>
         <div class="card"><h2>Pemakaian AI per Agen</h2><div id="aiUsageTable" class="muted">memuat…</div></div>
         <div class="card">

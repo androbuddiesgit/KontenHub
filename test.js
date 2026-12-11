@@ -86,7 +86,7 @@ test.after(async () => {
 });
 
 test('1. Static syntax & frontend HTML/CSS/JS integrity (6-menu UX)', () => {
-  for (const rel of ['server.js', 'lib/config.js', 'lib/auth.js', 'lib/http-utils.js', 'lib/store.js', 'lib/schedule.js', 'lib/telegram-bot.js', 'lib/integrations.js', 'lib/blogger.js', 'lib/yt-outlier.js', 'lib/content-gate.js', 'lib/drive-fallback.js', 'lib/ai-tools.js', 'lib/worker.js', 'public/app.js']) {
+  for (const rel of ['server.js', 'lib/config.js', 'lib/auth.js', 'lib/http-utils.js', 'lib/store.js', 'lib/schedule.js', 'lib/telegram-bot.js', 'lib/integrations.js', 'lib/blogger.js', 'lib/yt-quota.js', 'lib/yt-outlier.js', 'lib/content-gate.js', 'lib/drive-fallback.js', 'lib/ai-tools.js', 'lib/worker.js', 'public/app.js']) {
     const code = fs.readFileSync(path.join(__dirname, rel), 'utf8');
     new vm.Script(code, { filename: rel });
   }
@@ -1531,6 +1531,7 @@ test('18. Enforce FB Approval (Teddai 403, Vigay 403, Jkowi OK), Unapprove, Viga
       file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
       target: 'yt-askhila',
       title: 'Vigay YT Askhila Self-Approve Test',
+      thumbnail: 'videos/moodbyte-platformer/askhila-cover.jpg',
       initial_status: 'pending_approval',
     }),
   });
@@ -2316,5 +2317,436 @@ test('22. YouTube Outlier Research (Suggest 0 Quota, API v3 Filter Duration/Date
     CFG.OMNIROUTE_BASE_URL = prevOmni;
     clearYtOutlierCache();
     mockYt.close();
+  }
+});
+
+test('23. Pre-Upload Scheduled (YT & Blogger), Sync Edit/Reschedule/Cancel, Post-Publish Verify, Quota Guard, JIT Fallback, Auto-Retry + DM Jkowi, YT Validation & Outlier Deep Scan', async () => {
+  const http = require('http');
+  const { listMessages, updateDestination, getDestination } = require('./lib/store');
+  const { preuploadJob, verifyScheduledPlatformJob, isEligibleForPreupload, executeJob } = require('./lib/worker');
+  const { clearYtQuotaCache, recordYtQuota, getYtQuotaStatus } = require('./lib/yt-quota');
+  const { clearYtAccess } = require('./lib/integrations');
+  const { clearBloggerAccess } = require('./lib/blogger');
+  const { clearYtOutlierCache } = require('./lib/yt-outlier');
+
+  const yCookie = (await loginAs('yogi', 'yogi-pass')).cookie;
+  const vCookie = (await loginAs('vigay', 'vigay-pass')).cookie;
+
+  // 1) Rollout flag preupload_enabled: hanya yt-moodbyte aktif default; FB ditolak (Fase 2)
+  assert.equal(getDestination('yt-moodbyte').preupload_enabled, true, 'yt-moodbyte harus preupload_enabled=true default');
+  assert.equal(getDestination('yt-askhila').preupload_enabled, false, 'yt-askhila harus default false');
+  assert.equal(getDestination('blogger-teknopedia').preupload_enabled, false, 'blogger-teknopedia harus default false');
+  assert.equal(getDestination('fb-moodbyte').preupload_enabled, false, 'fb-moodbyte Fase 2 harus false');
+  assert.equal((await req('/api/destinations/fb-moodbyte', {
+    method: 'PATCH', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ preupload_enabled: true }),
+  })).status, 400, 'Menyalakan preupload_enabled di Facebook harus ditolak 400 (Fase 2)');
+
+  // 2) Tes Wajib #8: Validasi YouTube saat dibuat (judul > 100 char & long-form wajib thumbnail)
+  const over100 = await req('/api/queue', {
+    method: 'POST', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      target: 'yt-moodbyte',
+      title: 'A'.repeat(101),
+      initial_status: 'draft',
+    }),
+  });
+  assert.equal(over100.status, 400);
+  assert.match(over100.json.error, /100 karakter/i);
+
+  const noThumbLong = await req('/api/queue', {
+    method: 'POST', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      target: 'yt-askhila',
+      title: 'Video Long-Form Tanpa Thumbnail',
+      isShort: false,
+      initial_status: 'draft',
+    }),
+  });
+  assert.equal(noThumbLong.status, 400);
+  assert.match(noThumbLong.json.error, /thumbnail wajib/i);
+
+  // 3) Mock Server untuk YouTube Data API v3 + Blogger API v3 + Outlier multi-page Deep Scan
+  const ytOps = [];
+  const bloggerOps = [];
+  let ytFailInit = false;
+  let ytCurrentPrivacy = 'private';
+  let ytCurrentUploadStatus = 'processed';
+  let ytCurrentRejection = null;
+  let bloggerCurrentStatus = 'SCHEDULED';
+  let mockPort = 0;
+
+  const mockSrv = http.createServer((mreq, mres) => {
+    const u = new URL(mreq.url, 'http://127.0.0.1');
+    const chunks = [];
+    mreq.on('data', c => chunks.push(c));
+    mreq.on('end', () => {
+      const bodyStr = Buffer.concat(chunks).toString('utf8');
+      if (u.pathname === '/oauth/token') {
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({ access_token: 'mock-acc-token', expires_in: 3600 }));
+      }
+      // YouTube resumable init
+      if (u.pathname === '/yt-upload/videos' && mreq.method === 'POST') {
+        if (ytFailInit) {
+          mres.writeHead(503, { 'Content-Type': 'application/json' });
+          return mres.end(JSON.stringify({ error: { message: 'simulated yt upload outage' } }));
+        }
+        const meta = JSON.parse(bodyStr || '{}');
+        ytOps.push({ op: 'insert_init', meta });
+        mres.writeHead(200, { Location: 'http://127.0.0.1:' + mockPort + '/yt-upload/session/sess-1' });
+        return mres.end('');
+      }
+      // YouTube resumable chunk upload
+      if (u.pathname === '/yt-upload/session/sess-1' && mreq.method === 'PUT') {
+        ytOps.push({ op: 'insert_chunk', bytes: Buffer.concat(chunks).length });
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({ id: 'yt-sched-vid-1' }));
+      }
+      // YouTube videos.update (sync edit / reschedule)
+      if (u.pathname === '/yt-api/videos' && mreq.method === 'PUT') {
+        const body = JSON.parse(bodyStr || '{}');
+        ytOps.push({ op: 'update', body });
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({ id: body.id, snippet: body.snippet, status: body.status }));
+      }
+      // YouTube videos.delete (sync cancel)
+      if (u.pathname === '/yt-api/videos' && mreq.method === 'DELETE') {
+        ytOps.push({ op: 'delete', id: u.searchParams.get('id') });
+        mres.writeHead(204);
+        return mres.end();
+      }
+      // YouTube videos.list (verify scheduled live + outlier videos)
+      if (u.pathname === '/yt-api/videos' && mreq.method === 'GET') {
+        const ids = (u.searchParams.get('id') || '').split(',');
+        if (ids.includes('yt-sched-vid-1')) {
+          mres.writeHead(200, { 'Content-Type': 'application/json' });
+          return mres.end(JSON.stringify({
+            items: [{
+              id: 'yt-sched-vid-1',
+              snippet: { title: 'Updated Scheduled Short Title' },
+              status: {
+                privacyStatus: ytCurrentPrivacy,
+                uploadStatus: ytCurrentUploadStatus,
+                rejectionReason: ytCurrentRejection,
+              },
+              processingDetails: { processingStatus: 'succeeded' },
+            }],
+          }));
+        }
+        // Outlier multi-page videos
+        const cat = {
+          'p1-v1': { id: 'p1-v1', snippet: { title: 'Page 1 Video 2740 Sub', channelId: 'ch-2740', channelTitle: 'Ch 2740', publishedAt: new Date().toISOString() }, statistics: { viewCount: '430000', likeCount: '1000', commentCount: '50' }, contentDetails: { duration: 'PT25M0S' } },
+          'p2-v1': { id: 'p2-v1', snippet: { title: 'Page 2 Small 1200 Sub', channelId: 'ch-1200', channelTitle: 'Ch 1200', publishedAt: new Date().toISOString() }, statistics: { viewCount: '75000', likeCount: '500', commentCount: '20' }, contentDetails: { duration: 'PT24M0S' } },
+        };
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({ items: ids.map(i => cat[i]).filter(Boolean) }));
+      }
+      // Outlier multi-page search + channels
+      if (u.pathname === '/yt-api/search' && mreq.method === 'GET') {
+        const pt = u.searchParams.get('pageToken') || '';
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        if (!pt) {
+          return mres.end(JSON.stringify({ nextPageToken: 'PAGE_2_TOK', items: [{ id: { videoId: 'p1-v1' } }] }));
+        }
+        return mres.end(JSON.stringify({ items: [{ id: { videoId: 'p2-v1' } }] }));
+      }
+      if (u.pathname === '/yt-api/channels' && mreq.method === 'GET') {
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({
+          items: [
+            { id: 'ch-2740', snippet: { title: 'Ch 2740' }, statistics: { subscriberCount: '2740', hiddenSubscriberCount: false } },
+            { id: 'ch-1200', snippet: { title: 'Ch 1200' }, statistics: { subscriberCount: '1200', hiddenSubscriberCount: false } },
+          ],
+        }));
+      }
+      // Blogger API v3 (insert, publish, update, revert, delete, get + public URL)
+      if (u.pathname === '/blogger/v3/blogs/8877665544332211/posts' && mreq.method === 'POST') {
+        bloggerOps.push({ op: 'insert', query: u.search, body: JSON.parse(bodyStr || '{}') });
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({ id: 'bp-sched-1', status: 'DRAFT', url: 'http://127.0.0.1:' + mockPort + '/public-blog/bp-sched-1' }));
+      }
+      if (u.pathname === '/blogger/v3/blogs/8877665544332211/posts/bp-sched-1/publish' && mreq.method === 'POST') {
+        bloggerOps.push({ op: 'publish', publishDate: u.searchParams.get('publishDate') });
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({ id: 'bp-sched-1', status: 'SCHEDULED', url: 'http://127.0.0.1:' + mockPort + '/public-blog/bp-sched-1' }));
+      }
+      if (u.pathname === '/blogger/v3/blogs/8877665544332211/posts/bp-sched-1/revert' && mreq.method === 'POST') {
+        bloggerOps.push({ op: 'revert' });
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({ id: 'bp-sched-1', status: 'DRAFT' }));
+      }
+      if (u.pathname === '/blogger/v3/blogs/8877665544332211/posts/bp-sched-1' && mreq.method === 'PUT') {
+        bloggerOps.push({ op: 'update', body: JSON.parse(bodyStr || '{}') });
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({ id: 'bp-sched-1', status: bloggerCurrentStatus, url: 'http://127.0.0.1:' + mockPort + '/public-blog/bp-sched-1' }));
+      }
+      if (u.pathname === '/blogger/v3/blogs/8877665544332211/posts/bp-sched-1' && mreq.method === 'GET') {
+        mres.writeHead(200, { 'Content-Type': 'application/json' });
+        return mres.end(JSON.stringify({ id: 'bp-sched-1', status: bloggerCurrentStatus, url: 'http://127.0.0.1:' + mockPort + '/public-blog/bp-sched-1' }));
+      }
+      if (u.pathname === '/blogger/v3/blogs/8877665544332211/posts/bp-sched-1' && mreq.method === 'DELETE') {
+        bloggerOps.push({ op: 'delete' });
+        mres.writeHead(204);
+        return mres.end();
+      }
+      if (u.pathname === '/public-blog/bp-sched-1') {
+        mres.writeHead(200, { 'Content-Type': 'text/html' });
+        return mres.end('<html><body>Teknopedia Live</body></html>');
+      }
+      mres.writeHead(404);
+      mres.end('{}');
+    });
+  });
+  await new Promise(resolve => mockSrv.listen(0, '127.0.0.1', resolve));
+  mockPort = mockSrv.address().port;
+
+  const prev = {
+    YT_API_BASE: CFG.YT_API_BASE,
+    YT_UPLOAD_BASE: CFG.YT_UPLOAD_BASE,
+    YT_TOKEN_URL: CFG.YT_TOKEN_URL,
+    YT_CLIENT_ID: CFG.YT_CLIENT_ID,
+    YT_CLIENT_SECRET: CFG.YT_CLIENT_SECRET,
+    YT_MOODBYTE_REFRESH_TOKEN: CFG.YT_MOODBYTE_REFRESH_TOKEN,
+    YT_API_KEY: CFG.YT_API_KEY,
+    BLOGGER_API_BASE: CFG.BLOGGER_API_BASE,
+    BLOGGER_TOKEN_URL: CFG.BLOGGER_TOKEN_URL,
+    BLOGGER_REFRESH_TOKEN: CFG.BLOGGER_REFRESH_TOKEN,
+    BLOGGER_BLOG_ID: CFG.BLOGGER_BLOG_ID,
+  };
+  CFG.YT_API_BASE = 'http://127.0.0.1:' + mockPort + '/yt-api';
+  CFG.YT_UPLOAD_BASE = 'http://127.0.0.1:' + mockPort + '/yt-upload';
+  CFG.YT_TOKEN_URL = 'http://127.0.0.1:' + mockPort + '/oauth/token';
+  CFG.YT_CLIENT_ID = 'mock-cid';
+  CFG.YT_CLIENT_SECRET = 'mock-csec';
+  CFG.YT_MOODBYTE_REFRESH_TOKEN = 'mock-yt-ref';
+  CFG.YT_API_KEY = 'mock-yt-key';
+  CFG.BLOGGER_API_BASE = 'http://127.0.0.1:' + mockPort + '/blogger/v3';
+  CFG.BLOGGER_TOKEN_URL = 'http://127.0.0.1:' + mockPort + '/oauth/token';
+  CFG.BLOGGER_REFRESH_TOKEN = 'mock-blogger-ref';
+  CFG.BLOGGER_BLOG_ID = '8877665544332211';
+  clearYtAccess();
+  clearBloggerAccess();
+  clearYtQuotaCache();
+  clearYtOutlierCache();
+
+  try {
+    // 4) Job pending_approval TIDAK boleh layak pre-upload sebelum di-approve!
+    const sched15m = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const pendJobRes = await req('/api/queue', {
+      method: 'POST', cookie: vCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+        target: 'yt-moodbyte',
+        title: 'Scheduled Short Test 15m',
+        caption: 'Initial caption',
+        scheduled_at: sched15m,
+        initial_status: 'pending_approval',
+        force_slot: true,
+      }),
+    });
+    assert.equal(pendJobRes.status, 201);
+    const ytJobId = pendJobRes.json.job.id;
+    assert.equal(isEligibleForPreupload(getJob(ytJobId)), false, 'Job pending_approval dilarang pre-upload');
+
+    // Approve -> jalankan preuploadJob -> ter-upload private + publishAt -> status scheduled_on_platform!
+    const appRes = await req('/api/jobs/' + ytJobId + '/approve', { method: 'POST', cookie: yCookie });
+    assert.equal(appRes.status, 200);
+    await new Promise(r => setTimeout(r, 120)); // tunggu triggerPreuploadAsync selesai
+    let jAfterPre = getJob(ytJobId);
+    if (jAfterPre.status === 'queued') jAfterPre = await preuploadJob(jAfterPre);
+    assert.equal(jAfterPre.status, 'scheduled_on_platform');
+    assert.equal(jAfterPre.platform_post_id, 'yt-sched-vid-1');
+    assert.equal(jAfterPre.publish_at, sched15m);
+    const insOp = ytOps.find(x => x.op === 'insert_init');
+    assert.ok(insOp && insOp.meta.status.privacyStatus === 'private' && insOp.meta.status.publishAt === sched15m);
+
+    // Cek kuota YouTube tercatat >= 1600 unit di GET /api/settings/yt-quota
+    const qRes = await req('/api/settings/yt-quota', { cookie: yCookie });
+    assert.equal(qRes.status, 200);
+    assert.ok(qRes.json.used >= 1600);
+
+    // 5) Tes Wajib #2 & #4: Edit caption & geser jadwal setelah ter-upload -> push videos.update ke YouTube!
+    const shiftedIso = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+    const editSync = await req('/api/jobs/' + ytJobId, {
+      method: 'PATCH', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Updated Scheduled Short Title',
+        caption: 'Caption baru tersinkron ke YouTube',
+        scheduled_at: shiftedIso,
+        force_slot: true,
+      }),
+    });
+    assert.equal(editSync.status, 200);
+    assert.equal(editSync.json.job.publish_at, shiftedIso);
+    const updOp = ytOps.find(x => x.op === 'update');
+    assert.ok(updOp, 'Edit setelah pre-upload wajib memanggil YT videos.update');
+    assert.equal(updOp.body.snippet.description, 'Caption baru tersinkron ke YouTube');
+    assert.equal(updOp.body.status.publishAt, shiftedIso);
+    assert.equal(updOp.body.status.privacyStatus, 'private');
+
+    // 6) Tes Wajib #1: Verifikasi pasca-tayang -> YouTube sudah public -> scheduled_on_platform -> posted!
+    ytCurrentPrivacy = 'public';
+    const verified = await verifyScheduledPlatformJob(getJob(ytJobId), { forceFinal: true });
+    assert.equal(verified.status, 'posted');
+    assert.ok(verified.result && verified.result.url.includes('yt-sched-vid-1'));
+    await req('/api/jobs/' + ytJobId, { method: 'DELETE', cookie: yCookie });
+
+    // 7) Tes Wajib #3: Cancel job setelah ter-upload -> DELETE ke YouTube & status cancelled!
+    const cancelJobRes = await req('/api/queue', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+        target: 'yt-moodbyte',
+        title: 'Job Untuk Dibatalkan Di YT',
+        scheduled_at: new Date(Date.now() + 45 * 60 * 1000).toISOString(),
+        initial_status: 'queued',
+        skip_auto_preupload: true,
+        force_slot: true,
+      }),
+    });
+    assert.equal(cancelJobRes.status, 201);
+    const cId = cancelJobRes.json.job.id;
+    await preuploadJob(getJob(cId));
+    assert.equal(getJob(cId).status, 'scheduled_on_platform');
+    const cancelRes = await req('/api/jobs/' + cId + '/cancel', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'batal tayang' }),
+    });
+    assert.equal(cancelRes.status, 200);
+    assert.equal(cancelRes.json.job.status, 'cancelled');
+    assert.ok(ytOps.some(x => x.op === 'delete' && x.id === 'yt-sched-vid-1'), 'Cancel job wajib memanggil YT videos.delete');
+    await req('/api/jobs/' + cId, { method: 'DELETE', cookie: yCookie });
+
+    // 8) Tes Wajib #5: Pre-upload gagal terus -> fallback JIT + DM peringatan ke jkowi!
+    ytFailInit = true;
+    const fbJob = addJob({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      target: 'yt-moodbyte',
+      title: 'Preupload Fallback JIT Test',
+      scheduled_at: new Date(Date.now() + 40 * 60 * 1000).toISOString(),
+    }, 'vigay', 'queued');
+    const afterFail = await preuploadJob(fbJob, { forceFallback: true });
+    assert.equal(afterFail.status, 'queued', 'Fallback JIT harus menjaga job tetap queued');
+    assert.equal(afterFail.preupload_fallback_jit, true);
+    assert.ok(listMessages().some(m => m.to === 'jkowi' && /fallback/i.test(m.subject) && m.body.includes(fbJob.id)), 'Peringatan fallback wajib dikirim via DM ke jkowi');
+    await req('/api/jobs/' + fbJob.id, { method: 'DELETE', cookie: yCookie });
+    ytFailInit = false;
+
+    // 9) Quota Guard: saat kuota mendekati batas -> pre-upload ditunda (bukan gagal!)
+    recordYtQuota('videos.insert', 7000, 'simulate_near_limit');
+    const qGuardJob = addJob({
+      file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+      target: 'yt-moodbyte',
+      title: 'Quota Deferred Preupload',
+      scheduled_at: new Date(Date.now() + 50 * 60 * 1000).toISOString(),
+    }, 'vigay', 'queued');
+    const deferred = await preuploadJob(qGuardJob);
+    assert.equal(deferred.status, 'queued');
+    assert.ok(deferred.preupload_deferred_reason && /kuota/i.test(deferred.preupload_deferred_reason));
+    await req('/api/jobs/' + qGuardJob.id, { method: 'DELETE', cookie: yCookie });
+
+    // 10) Tes Wajib #6: Blogger pre-upload terjadwal -> edit + reschedule -> verifikasi LIVE -> posted!
+    updateDestination('blogger-teknopedia', { preupload_enabled: true });
+    const bSched = new Date(Date.now() + 25 * 60 * 1000).toISOString();
+    const bCreate = await req('/api/queue', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        target: 'blogger-teknopedia',
+        title: 'Artikel Terjadwal Pre-Upload',
+        content: '<p>Konten artikel terjadwal</p>',
+        labels: ['AI'],
+        scheduled_at: bSched,
+        force_slot: true,
+      }),
+    });
+    assert.equal(bCreate.status, 201);
+    const bId = bCreate.json.job.id;
+    assert.equal(bCreate.json.job.status, 'pending_approval');
+    await req('/api/jobs/' + bId + '/approve', { method: 'POST', cookie: yCookie });
+    await new Promise(r => setTimeout(r, 120));
+    let bJob = getJob(bId);
+    if (bJob.status === 'queued') bJob = await preuploadJob(bJob);
+    assert.equal(bJob.status, 'scheduled_on_platform');
+    assert.ok(bloggerOps.some(o => o.op === 'publish' && o.publishDate === bSched));
+
+    // Edit & geser jadwal Blogger
+    const bSched2 = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const bEdit = await req('/api/jobs/' + bId, {
+      method: 'PATCH', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Artikel Terjadwal Diubah', scheduled_at: bSched2, force_slot: true }),
+    });
+    assert.equal(bEdit.status, 200);
+    assert.ok(bloggerOps.some(o => o.op === 'update'));
+    assert.ok(bloggerOps.some(o => o.op === 'revert'));
+    assert.ok(bloggerOps.some(o => o.op === 'publish' && o.publishDate === bSched2));
+
+    // Jam tayang tiba -> verifikasi publik HTTP 200 -> posted!
+    bloggerCurrentStatus = 'LIVE';
+    const bPosted = await verifyScheduledPlatformJob(getJob(bId), { forceFinal: true });
+    assert.equal(bPosted.status, 'posted');
+    await req('/api/jobs/' + bId, { method: 'DELETE', cookie: yCookie });
+    updateDestination('blogger-teknopedia', { preupload_enabled: false });
+
+    // 11) Tes Wajib #7: Gagal jaringan (fetch failed) -> auto-retry dengan backoff; jika akhirnya failed -> DM ke jkowi!
+    const origFetch = global.fetch;
+    CFG.FB_MOODBYTE_PAGE_TOKEN = 'mock-fb-tok';
+    let netJobId = '';
+    try {
+      global.fetch = async () => { throw new TypeError('fetch failed'); };
+      const netJob = addJob({
+        file: 'videos/moodbyte-platformer/2026-12-05-test-video.mp4',
+        target: 'fb-moodbyte',
+        title: 'Simulasi ISP Flap Fetch Failed',
+      }, 'vigay', 'queued');
+      netJobId = netJob.id;
+      const r1 = await executeJob(netJob, { maxRetries: 2, retryBackoffMs: 1000 });
+      assert.equal(r1.status, 'queued', 'Gagal fetch failed pertama wajib auto-retry (queued)');
+      assert.equal(r1.retry_count, 1);
+      assert.ok(r1.retry_after);
+
+      const r2 = await executeJob(r1, { maxRetries: 2, retryBackoffMs: 1000 });
+      assert.equal(r2.status, 'queued');
+      assert.equal(r2.retry_count, 2);
+
+      // Percobaan ke-3 (habis jatah retry) -> akhirnya failed + DM WAJIB terkirim ke jkowi!
+      const r3 = await executeJob(r2, { maxRetries: 2, retryBackoffMs: 1000 });
+      assert.equal(r3.status, 'failed');
+      const dmJkowi = listMessages().find(m => m.to === 'jkowi' && m.body.includes(netJob.id) && m.body.includes('fb-moodbyte') && /fetch failed/i.test(m.body));
+      assert.ok(dmJkowi, 'Job akhirnya failed wajib kirim DM ke jkowi berisi job ID, destinasi, dan error');
+    } finally {
+      global.fetch = origFetch;
+      delete CFG.FB_MOODBYTE_PAGE_TOKEN;
+    }
+    await req('/api/jobs/' + netJobId, { method: 'DELETE', cookie: yCookie });
+
+    // 12) Upgrade YouTube Outlier: smallest_subs_scanned + near_matches saat 0 match + Deep Scan multi-page (pages=2)
+    const nearRes = await req('/api/yt/outlier-search', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'dangdut deep test', duration: 'long', upload_date: 'this_month', order: 'viewCount', max_subs: 1500, min_views: 10000, pages: 1 }),
+    });
+    assert.equal(nearRes.status, 200);
+    assert.equal(nearRes.json.matched_count, 0);
+    assert.equal(nearRes.json.smallest_subs_scanned, 2740);
+    assert.equal(nearRes.json.near_matches.length, 1);
+    assert.equal(nearRes.json.near_matches[0].video_id, 'p1-v1');
+
+    const deepRes = await req('/api/yt/outlier-search', {
+      method: 'POST', cookie: yCookie, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'dangdut deep test', duration: 'long', upload_date: 'this_month', order: 'viewCount', max_subs: 1500, min_views: 10000, pages: 2 }),
+    });
+    assert.equal(deepRes.status, 200);
+    assert.equal(deepRes.json.pages_fetched, 2);
+    assert.equal(deepRes.json.matched_count, 1, 'Deep Scan halaman 2 wajib menemukan channel 1200 sub');
+    assert.equal(deepRes.json.items[0].video_id, 'p2-v1');
+  } finally {
+    Object.assign(CFG, prev);
+    clearYtAccess();
+    clearBloggerAccess();
+    clearYtQuotaCache();
+    clearYtOutlierCache();
+    mockSrv.close();
   }
 });

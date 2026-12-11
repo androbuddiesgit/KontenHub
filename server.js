@@ -20,7 +20,7 @@ const {
   buildSessionCookie, authenticate, getOnlineUsers,
 } = require('./lib/auth');
 const {
-  listJobs, getJob, saveJob, deleteJobFile, addJob, applyJobPatch,
+  listJobs, getJob, saveJob, deleteJobFile, addJob, applyJobPatch, validateYouTubeJobInput,
   summarizeJobForList, archiveOldPostedJobs, listArchivedJobs, getStoreCacheStats,
   listMessages, getMessage, saveMessage, deleteMessageFile, addMessage,
   listDiscussions, getDiscussion, deleteDiscussionFile, addDiscussion, markChannelRead, countUnreadDiscussions,
@@ -40,11 +40,14 @@ const {
   agentWebhookEnvKey, getAgentWebhookUrl, sendAgentWebhook, triggerAgentWebhookAsync,
   getAiModelConfig, listOmniModels, getAiCircuitStatus, callOmniChat,
   resolveYtDest, ytAuthUrl, ytExchangeAuthCode, getTokenHealthReport,
+  updateYouTubeVideo, deleteYouTubeVideo,
   getAnalytics, fbListComments, fbReplyComment, ytListComments, ytReplyComment,
 } = require('./lib/integrations');
 const {
   bloggerAuthUrl, bloggerExchangeAuthCode, discoverBloggerBlogs, markdownToHtml,
+  updateBloggerPost, deleteBloggerPost,
 } = require('./lib/blogger');
+const { getYtQuotaStatus } = require('./lib/yt-quota');
 const {
   fetchYtSuggestions, searchYtOutliers, buildOutlierBankItem, adaptOutlierIdeaWithAi,
 } = require('./lib/yt-outlier');
@@ -56,7 +59,7 @@ const {
 } = require('./lib/ai-tools');
 const { fetchPersibLiveFacts, evaluateContentIdea } = require('./lib/content-gate');
 const { getDriveFallbackStatus, lookupDriveFileId } = require('./lib/drive-fallback');
-const { EXECUTING, executeJob, startWorker } = require('./lib/worker');
+const { EXECUTING, executeJob, triggerPreuploadAsync, preuploadJob, verifyScheduledPlatformJob, startWorker } = require('./lib/worker');
 const { sendJson, readBody, createRouter, createStaticAssetCache } = require('./lib/http-utils');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -672,8 +675,13 @@ route('GET', '/api/settings/perf', (req, res, ctx) => {
       heap_total: Math.round(mem.heapTotal / 1048576 * 10) / 10,
     },
     cache: getStoreCacheStats(),
+    yt_quota: getYtQuotaStatus(),
     gzip_enabled: true,
   });
+});
+
+route('GET', '/api/settings/yt-quota', (req, res) => {
+  sendJson(res, 200, getYtQuotaStatus());
 });
 
 route('POST', '/api/queue', async (req, res, ctx) => {
@@ -743,6 +751,15 @@ route('POST', '/api/queue', async (req, res, ctx) => {
     initialStatus = 'pending_approval';
   }
 
+  // Validasi YouTube sebelum membuat job: judul maks 100 karakter, thumbnail wajib untuk long-form
+  if (!hasBlogger) {
+    for (const t of targets) {
+      const dObj = getDestination(t);
+      const ytErr = validateYouTubeJobInput(body, dObj);
+      if (ytErr) return sendJson(res, 400, { error: ytErr });
+    }
+  }
+
   const existing = listJobs();
   const created = [];
   const skipped = [];
@@ -750,8 +767,8 @@ route('POST', '/api/queue', async (req, res, ctx) => {
   for (const t of targets) {
     if (initialStatus !== 'draft') {
       const dup = hasBlogger
-        ? existing.find(j => j.target === t && String(j.title || '').toLowerCase().trim() === String(body.title || '').toLowerCase().trim() && ['queued', 'posting', 'pending_approval'].includes(j.status))
-        : existing.find(j => j.file === body.file && j.target === t && ['queued', 'posting', 'pending_approval'].includes(j.status));
+        ? existing.find(j => j.target === t && String(j.title || '').toLowerCase().trim() === String(body.title || '').toLowerCase().trim() && ['queued', 'posting', 'uploading', 'scheduled_on_platform', 'pending_approval'].includes(j.status))
+        : existing.find(j => j.file === body.file && j.target === t && ['queued', 'posting', 'uploading', 'scheduled_on_platform', 'pending_approval'].includes(j.status));
       if (dup) {
         if (targets.length === 1) {
           return sendJson(res, 409, { error: (hasBlogger ? 'artikel dengan judul ini sudah ada: ' : 'job untuk video+target ini sudah ada: ') + dup.id + ' (' + dup.status + ')', job: dup });
@@ -805,6 +822,8 @@ route('POST', '/api/queue', async (req, res, ctx) => {
     logActivity(ctx.user, 'job_created', nj.id + ' / ' + nj.target + ' / ' + nj.status + ' / ' + nj.file);
     if (initialStatus === 'pending_approval') {
       notifyApproversOfPendingJob(nj, ctx.user, targetWarnings, 'mengajukan job baru');
+    } else if (initialStatus === 'queued' && !body.skip_auto_preupload) {
+      triggerPreuploadAsync(nj);
     }
   }
   if (!created.length) {
@@ -822,11 +841,26 @@ route('GET', '/api/jobs/:id', (req, res, ctx) => {
 async function handleEditJob(req, res, ctx) {
   const job = getJob(ctx.params.id);
   if (!job) return sendJson(res, 404, { error: 'job tidak ditemukan' });
-  if (job.status === 'posting' || job.status === 'posted' || EXECUTING.has(job.id)) {
+  if (job.status === 'posting' || job.status === 'uploading' || job.status === 'posted' || job.status === 'cancelled' || EXECUTING.has(job.id)) {
     return sendJson(res, 409, { error: 'job berstatus ' + job.status + ' tidak bisa diedit' });
   }
   const body = await readBody(req);
   const nextTarget = body.target || job.target;
+  if (job.status === 'scheduled_on_platform' && body.target && body.target !== job.target) {
+    return sendJson(res, 409, { error: 'destinasi job yang sudah ter-upload di platform tidak bisa diubah — batalkan dulu lalu buat job baru' });
+  }
+  const dest = getDestination(nextTarget);
+  // Validasi YouTube pada nilai gabungan hasil edit (judul <= 100 char, long-form wajib thumbnail)
+  const mergedValidation = {
+    title: body.title !== undefined ? body.title : job.title,
+    isShort: typeof body.isShort === 'boolean' ? body.isShort : job.isShort,
+    thumbnail: body.thumbnail !== undefined ? body.thumbnail : job.thumbnail,
+  };
+  const ytErr = validateYouTubeJobInput(mergedValidation, dest);
+  if (ytErr) return sendJson(res, 400, { error: ytErr });
+
+  const prevSched = job.scheduled_at || null;
+  const prevThumb = job.thumbnail || null;
   const nextSched = body.scheduled_at !== undefined ? (body.scheduled_at || null) : (job.scheduled_at || null);
   if (nextSched && job.status !== 'draft' && !body.force_slot) {
     const conf = findSlotConflict(nextTarget, nextSched, job.id);
@@ -839,6 +873,59 @@ async function handleEditJob(req, res, ctx) {
       });
     }
   }
+
+  // Jika job sudah ter-upload di platform ('scheduled_on_platform'), WAJIB sinkronkan ke platform (YT/Blogger) agar tidak beda isi!
+  if (job.status === 'scheduled_on_platform') {
+    if (body.scheduled_at !== undefined && !body.scheduled_at) {
+      return sendJson(res, 400, { error: 'jadwal tayang job yang sudah terjadwal di platform tidak boleh dikosongkan' });
+    }
+    const candidate = Object.assign({}, job);
+    if (body.title !== undefined) candidate.title = String(body.title);
+    if (body.caption !== undefined) candidate.caption = String(body.caption);
+    if (body.content !== undefined) candidate.content = String(body.content);
+    if (Array.isArray(body.tags)) candidate.tags = body.tags.map(t => String(t).trim()).filter(Boolean);
+    if (Array.isArray(body.labels)) candidate.labels = body.labels.map(t => String(t).trim()).filter(Boolean);
+    else if (typeof body.labels === 'string') candidate.labels = body.labels.split(',').map(t => t.trim()).filter(Boolean);
+    if (body.categoryId !== undefined) candidate.categoryId = String(body.categoryId);
+    if (body.thumbnail !== undefined) {
+      if (body.thumbnail) {
+        try { resolveThumbnail(body.thumbnail); } catch (te) { return sendJson(res, 400, { error: String(te.message) }); }
+      }
+      candidate.thumbnail = body.thumbnail || undefined;
+    }
+    if (body.scheduled_at !== undefined && body.scheduled_at) {
+      const d = new Date(body.scheduled_at);
+      if (isNaN(d.getTime())) return sendJson(res, 400, { error: 'format scheduled_at tidak valid' });
+      candidate.scheduled_at = d.toISOString();
+      candidate.publish_at = d.toISOString();
+    }
+    const scheduleChanged = (candidate.scheduled_at || null) !== prevSched;
+    const thumbnailChanged = (candidate.thumbnail || null) !== prevThumb;
+    let syncRes = null;
+    try {
+      if (dest && dest.platform === 'youtube') {
+        syncRes = await updateYouTubeVideo(candidate, { thumbnailChanged });
+      } else if (dest && dest.platform === 'blogger') {
+        syncRes = await updateBloggerPost(candidate, { scheduleChanged });
+      }
+    } catch (syncErr) {
+      return sendJson(res, 502, {
+        error: 'gagal sinkron perubahan ke platform (' + (dest ? dest.platform : job.target) + ') — perubahan dibatalkan agar tidak beda isi: ' + String((syncErr && syncErr.message) || syncErr),
+      });
+    }
+    const updated = applyJobPatch(job, body);
+    if (updated.scheduled_at) {
+      updated.publish_at = updated.scheduled_at;
+      if (updated.result) updated.result.publish_at = updated.scheduled_at;
+    }
+    updated.synced_thumbnail = updated.thumbnail || null;
+    updated.platform_synced_at = new Date().toISOString();
+    saveJob(updated);
+    const warnings = findSimilarThemes(updated.target, updated.title || '', updated.file, updated.scheduled_at || null, updated.id);
+    logActivity(ctx.user, 'job_platform_synced', updated.id + ' (' + updated.target + ')' + (scheduleChanged ? ' [reschedule]' : '') + (thumbnailChanged ? ' [thumb]' : ''));
+    return sendJson(res, 200, { job: updated, warnings, platform_sync: syncRes });
+  }
+
   try {
     const updated = applyJobPatch(job, body);
     const warnings = findSimilarThemes(updated.target, updated.title || '', updated.file, updated.scheduled_at || null, updated.id);
@@ -851,14 +938,68 @@ async function handleEditJob(req, res, ctx) {
 route('PATCH', '/api/jobs/:id', handleEditJob);
 route('PUT', '/api/jobs/:id', handleEditJob);
 
-route('DELETE', '/api/jobs/:id', (req, res, ctx) => {
+async function syncDeletePlatformContent(job) {
+  if (!job || job.status !== 'scheduled_on_platform') return { ok: true, skipped: true };
+  const dest = getDestination(job.target);
+  if (dest && dest.platform === 'youtube') return await deleteYouTubeVideo(job);
+  if (dest && dest.platform === 'blogger') return await deleteBloggerPost(job);
+  return { ok: true, skipped: true };
+}
+
+route('POST', '/api/jobs/:id/cancel', async (req, res, ctx) => {
   const id = ctx.params.id;
   const job = getJob(id);
   if (!job) return sendJson(res, 404, { error: 'job tidak ditemukan' });
-  if (job.status === 'posting' || EXECUTING.has(id)) return sendJson(res, 409, { error: 'job sedang diposting' });
+  if (job.status === 'posting' || job.status === 'uploading' || EXECUTING.has(id)) {
+    return sendJson(res, 409, { error: 'job sedang diposting/di-upload, tunggu selesai terlebih dahulu' });
+  }
+  if (job.status === 'posted') {
+    return sendJson(res, 409, { error: 'job sudah berstatus posted' });
+  }
+  const body = await readBody(req);
+  let platformDeleted = null;
+  if (job.status === 'scheduled_on_platform') {
+    try {
+      platformDeleted = await syncDeletePlatformContent(job);
+    } catch (e) {
+      if (!(body.force && hasFullAccess(ctx.user))) {
+        return sendJson(res, 502, { error: 'gagal menghapus konten terjadwal di platform: ' + String((e && e.message) || e) });
+      }
+      platformDeleted = { ok: false, forced: true, error: String((e && e.message) || e) };
+    }
+  }
+  job.status = 'cancelled';
+  job.cancelled_by = ctx.user;
+  job.cancelled_at = new Date().toISOString();
+  if (body.reason) job.cancel_reason = String(body.reason).trim().slice(0, 300);
+  if (job.result) job.result.scheduled_on_platform = false;
+  saveJob(job);
+  logActivity(ctx.user, 'job_cancelled', id + (platformDeleted && !platformDeleted.skipped ? ' [platform deleted]' : ''));
+  sendJson(res, 200, { ok: true, job, platform_deleted: platformDeleted });
+});
+
+route('DELETE', '/api/jobs/:id', async (req, res, ctx) => {
+  const id = ctx.params.id;
+  const job = getJob(id);
+  if (!job) return sendJson(res, 404, { error: 'job tidak ditemukan' });
+  if (job.status === 'posting' || job.status === 'uploading' || EXECUTING.has(id)) {
+    return sendJson(res, 409, { error: 'job sedang diposting/di-upload' });
+  }
+  let platformDeleted = null;
+  if (job.status === 'scheduled_on_platform') {
+    const force = ctx.url.searchParams.get('force') === '1' && hasFullAccess(ctx.user);
+    try {
+      platformDeleted = await syncDeletePlatformContent(job);
+    } catch (e) {
+      if (!force) {
+        return sendJson(res, 502, { error: 'gagal menghapus konten terjadwal di platform: ' + String((e && e.message) || e) });
+      }
+      platformDeleted = { ok: false, forced: true, error: String((e && e.message) || e) };
+    }
+  }
   deleteJobFile(id);
-  logActivity(ctx.user, 'job_deleted', id);
-  sendJson(res, 200, { ok: true, deleted: id });
+  logActivity(ctx.user, 'job_deleted', id + (platformDeleted && !platformDeleted.skipped ? ' [platform deleted]' : ''));
+  sendJson(res, 200, { ok: true, deleted: id, platform_deleted: platformDeleted });
 });
 
 route('POST', '/api/jobs/:id/submit-review', (req, res, ctx) => {

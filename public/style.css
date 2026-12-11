@@ -72,6 +72,9 @@ th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spa
 .b-failed { background: #fee2e2; color: #991b1b; }
 .b-dry { background: #e0e7ff; color: #3730a3; }
 .b-posting { background: #dbeafe; color: #1e40af; }
+.b-uploading { background: #dbeafe; color: #1d4ed8; }
+.b-scheduled_on_platform { background: #ede9fe; color: #5b21b6; }
+.b-cancelled { background: #f3f4f6; color: #6b7280; }
 /* Message statuses */
 .b-sent { background: #fef3c7; color: #92400e; }
 .b-read { background: #dbeafe; color: #1e40af; }

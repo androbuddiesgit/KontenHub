@@ -137,8 +137,10 @@ function canMeUnapprove() {
 
 function badge(s) {
   var labels = {
-    draft: 'draft', pending_approval: 'review', queued: 'antre', posted: 'posted', posted_unverified: 'unverified!',
-    failed: 'gagal', dry_run_ok: 'dry run ok', posting: 'posting…',
+    draft: 'draft', pending_approval: 'review', queued: 'antre',
+    uploading: 'uploading…', scheduled_on_platform: 'terjadwal di platform',
+    posted: 'posted', posted_unverified: 'unverified!',
+    failed: 'gagal', cancelled: 'dibatalkan', dry_run_ok: 'dry run ok', posting: 'posting…',
     ready: 'Siap Tayang', revision: 'Butuh Revisi', archive: 'Arsip', raw: 'Belum ditandai',
     idea: 'idea', approved: 'approved', task: 'task', unverified: 'unverified', rejected: 'rejected',
   };
@@ -227,7 +229,7 @@ function showView(v, sub) {
   else if (v === 'schedule') showSubtab('schedule', sub || activeSubtabs.schedule);
   else if (v === 'office') showSubtab('office', sub || activeSubtabs.office);
   else if (v === 'analytics') loadAnalytics(false);
-  else if (v === 'status') { loadHealth(); loadTokenHealth(false); loadAiUsage(); loadKnowledge(); loadTelegramStatus(); loadAgentSettings(); loadAiModelSettings(false); loadAiScheduleSettings(); }
+  else if (v === 'status') { loadHealth(); loadTokenHealth(false); loadYtQuota(); loadAiUsage(); loadKnowledge(); loadTelegramStatus(); loadAgentSettings(); loadAiModelSettings(false); loadAiScheduleSettings(); }
 }
 
 document.querySelectorAll('.nav button').forEach(function (b) {
@@ -259,6 +261,7 @@ document.addEventListener('click', function (e) {
   else if (act === 'submitReviewJob') submitReviewJob(id);
   else if (act === 'retryJob') retryJob(id);
   else if (act === 'duplicateJob') duplicateJob(id);
+  else if (act === 'cancelJob') cancelJob(id);
   else if (act === 'deleteJob') deleteJob(id);
   else if (act === 'ackMsg') ackMsg(id);
   else if (act === 'replyDm') prefillReplyDm(b.getAttribute('data-from'), b.getAttribute('data-subject'));
@@ -1524,9 +1527,20 @@ function renderJobs() {
     '<div class="tbl-wrap"><table><tr><th>Job</th><th>Target</th><th>Status</th><th>Hasil / Catatan</th><th>Aksi</th></tr>' +
     list.map(function (j) {
       var res = '';
-      if (j.result && j.result.url) res = '<a href="' + esc(j.result.url) + '" target="_blank" rel="noopener">Lihat postingan ↗</a>';
+      if (j.status === 'scheduled_on_platform') {
+        res = '<div style="font-size:12px;color:#5b21b6;font-weight:600">⏳ Sudah ter-upload &amp; terjadwal di platform</div>' +
+          (j.publish_at ? '<div class="muted" style="font-size:12px">Tayang otomatis: <b>' + esc(fmtWib(j.publish_at_wib || j.publish_at)) + '</b></div>' : '') +
+          (j.platform_post_id || (j.result && j.result.post_id) ? '<div class="muted" style="font-size:11px">ID Platform: <code>' + esc(j.platform_post_id || j.result.post_id) + '</code>' + (j.result && j.result.url ? ' · <a href="' + esc(j.result.url) + '" target="_blank" rel="noopener">Buka ↗</a>' : '') + '</div>' : '') +
+          (j.platform_synced_at ? '<div class="ok" style="font-size:11px">✓ Tersinkron ' + esc(fmtWib(j.platform_synced_at)) + '</div>' : '');
+      } else if (j.status === 'uploading') {
+        res = '<span class="muted">⬆️ Sedang pre-upload ke platform…</span>';
+      } else if (j.status === 'cancelled') {
+        res = '<span class="muted">🚫 Dibatalkan oleh ' + esc(j.cancelled_by || '-') + (j.cancel_reason ? (' (' + esc(j.cancel_reason) + ')') : '') + '</span>';
+      } else if (j.result && j.result.url) res = '<a href="' + esc(j.result.url) + '" target="_blank" rel="noopener">Lihat postingan ↗</a>';
       else if (j.result && j.result.error) res = '<span class="bad">' + esc(j.result.error) + '</span>';
       else if (j.result && j.result.note) res = '<span class="muted">' + esc(j.result.note) + '</span>';
+      if (j.preupload_fallback_jit) res += '<div class="bad" style="font-size:12px">⚠️ Fallback just-in-time (pre-upload gagal: ' + esc(j.preupload_error || '-') + ')</div>';
+      else if (j.preupload_deferred_reason) res += '<div class="muted" style="font-size:12px">⏸️ Pre-upload ditunda: ' + esc(j.preupload_deferred_reason) + '</div>';
       if (j.result && j.result.thumbnail_uploaded) res += '<div class="ok" style="font-size:12px">🖼️ Thumbnail terpasang</div>';
       else if (j.result && j.result.thumbnail_error) res += '<div class="bad" style="font-size:12px">⚠️ Thumb gagal: ' + esc(j.result.thumbnail_error) + '</div>';
       if (j.verification) {
@@ -1562,10 +1576,14 @@ function renderJobs() {
       }
       if (j.status === 'dry_run_ok') act += '<button class="ghost" data-act="postJob" data-live="1" data-id="' + esc(j.id) + '">Posting Asli</button>';
       if (j.status === 'failed') act += '<button class="ghost" data-act="retryJob" data-id="' + esc(j.id) + '">Ulangi</button>';
-      if (j.status !== 'posting' && j.status !== 'posted' && !isBloggerJob) act += '<button class="ghost" data-act="aiReviewJob" data-id="' + esc(j.id) + '">🤖 Cek AI</button>';
-      if (j.status !== 'posting' && j.status !== 'posted') act += '<button class="ghost" data-act="editJob" data-id="' + esc(j.id) + '">Edit</button>';
+      if (j.status === 'scheduled_on_platform') {
+        act += '<button class="ghost" data-act="editJob" data-id="' + esc(j.id) + '">✏️ Edit &amp; Sinkron</button>';
+        act += '<button class="danger" data-act="cancelJob" data-id="' + esc(j.id) + '">🚫 Batalkan di Platform</button>';
+      }
+      if (j.status !== 'posting' && j.status !== 'uploading' && j.status !== 'posted' && j.status !== 'cancelled' && !isBloggerJob) act += '<button class="ghost" data-act="aiReviewJob" data-id="' + esc(j.id) + '">🤖 Cek AI</button>';
+      if (j.status !== 'posting' && j.status !== 'uploading' && j.status !== 'posted' && j.status !== 'scheduled_on_platform' && j.status !== 'cancelled') act += '<button class="ghost" data-act="editJob" data-id="' + esc(j.id) + '">Edit</button>';
       act += '<button class="ghost" data-act="duplicateJob" data-id="' + esc(j.id) + '">Duplikat</button>';
-      if (j.status !== 'posting') act += '<button class="danger" data-act="deleteJob" data-id="' + esc(j.id) + '">Hapus</button>';
+      if (j.status !== 'posting' && j.status !== 'uploading') act += '<button class="danger" data-act="deleteJob" data-id="' + esc(j.id) + '">Hapus</button>';
       act += '</div>';
 
       var subLine = isBloggerJob
@@ -1733,6 +1751,19 @@ function postJob(id, forceLive) {
     if (d.started) { pollJobDone(id); return; }
     if (d.job && d.job.result && d.job.result.url) alert('Terposting: ' + d.job.result.url);
     else if (d.job && d.job.result && d.job.result.error) alert('Gagal: ' + d.job.result.error);
+  }).catch(function (e) { alert('Gagal: ' + (e.message || e)); });
+}
+
+function cancelJob(id) {
+  var reason = prompt('Batalkan job ' + id + ' (jika sudah ter-upload di platform, konten terjadwal di YouTube/Blogger akan ikut dihapus via API). Alasan (opsional):', '');
+  if (reason === null) return;
+  api('/api/jobs/' + encodeURIComponent(id) + '/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: reason }),
+  }).then(function (d) {
+    if (d.error) alert('Gagal membatalkan: ' + d.error);
+    loadJobs(); pollNotifications();
   }).catch(function (e) { alert('Gagal: ' + (e.message || e)); });
 }
 
@@ -2174,6 +2205,9 @@ function openDestDetail(destId) {
       '<div class="row"><div style="flex:1"><label>Bahasa</label><select id="dd-lang"><option value="en"' + (c.language === 'en' ? ' selected' : '') + '>English (en)</option><option value="id"' + (c.language === 'id' ? ' selected' : '') + '>Bahasa Indonesia (id)</option></select></div>' +
       '<div style="flex:1"><label>Default Privasi</label><select id="dd-priv"><option value="public"' + (c.privacy_default === 'public' ? ' selected' : '') + '>Public</option><option value="unlisted"' + (c.privacy_default === 'unlisted' ? ' selected' : '') + '>Unlisted</option><option value="private"' + (c.privacy_default === 'private' ? ' selected' : '') + '>Private</option></select></div>' +
       '<div style="flex:1"><label style="display:block;margin-top:18px"><input type="checkbox" id="dd-short"' + (c.is_short_default ? ' checked' : '') + ' style="width:auto"> Default Shorts</label></div></div>' +
+      (c.platform === 'facebook'
+        ? '<div class="note" style="margin:6px 0">⏳ <b>Pre-upload Terjadwal:</b> Facebook dijadwalkan untuk <b>Fase 2</b> (nonaktif saat ini, tetap upload just-in-time).</div>'
+        : '<div style="margin:6px 0"><label style="display:block"><input type="checkbox" id="dd-preupload"' + (c.preupload_enabled ? ' checked' : '') + ' style="width:auto"> <b>Aktifkan Pre-upload Terjadwal</b> (upload duluan segera setelah approve, platform mempublikasikan tepat di jam jadwal)</label></div>') +
       '<div class="row"><div style="flex:1"><label>Audiens</label><input id="dd-aud" value="' + esc(c.audience || '') + '"></div><div style="flex:1"><label>Format</label><input id="dd-fmt" value="' + esc(c.format || '') + '"></div></div>' +
       '<div class="row"><div style="flex:1"><label>Jam Tayang WIB (pisah koma)</label><input id="dd-slots" value="' + esc((c.slots_wib || []).join(', ')) + '"></div><div style="width:140px"><label>Cadence/hari</label><input id="dd-cad" type="number" min="1" max="12" value="' + esc(c.cadence_per_day || 1) + '"></div></div>' +
       '<label>Aturan Judul</label><input id="dd-trules" value="' + esc(c.title_rules || '') + '">' +
@@ -2257,6 +2291,7 @@ function saveDestDetail(destId) {
     language: document.getElementById('dd-lang').value,
     privacy_default: document.getElementById('dd-priv').value,
     is_short_default: document.getElementById('dd-short').checked,
+    preupload_enabled: document.getElementById('dd-preupload') ? document.getElementById('dd-preupload').checked : undefined,
     audience: document.getElementById('dd-aud').value,
     format: document.getElementById('dd-fmt').value,
     slots_wib: document.getElementById('dd-slots').value.split(/[,\s]+/).filter(Boolean),
@@ -3095,8 +3130,24 @@ function runMorningBriefNow(msgElId) {
   }).catch(function (e) { if (msg) msg.textContent = 'Gagal: ' + (e.message || e); });
 }
 
+function loadYtQuota() {
+  var box = document.getElementById('ytQuotaBox');
+  if (!box) return;
+  api('/api/settings/yt-quota').then(function (q) {
+    if (q.error) { box.innerHTML = '<span class="bad">' + esc(q.error) + '</span>'; return; }
+    var pct = Math.min(100, q.percent_used || 0);
+    var barColor = pct >= 82 ? '#dc2626' : (pct >= 60 ? '#d97706' : '#16a34a');
+    var ops = Object.keys(q.by_op || {}).map(function (k) { return esc(k) + ': <b>' + q.by_op[k] + '</b>'; }).join(' · ') || 'Belum ada pemakaian hari ini';
+    box.innerHTML = '<div style="margin-bottom:6px"><b>' + q.used + ' / ' + q.limit + ' unit</b> (' + pct + '%) · Tanggal kuota PT: <code>' + esc(q.pt_date) + '</code> · Sisa anggaran pre-upload aman: <b>' + q.preupload_budget_left + ' unit</b></div>' +
+      '<div style="height:10px;background:#e5e7eb;border-radius:99px;overflow:hidden;margin-bottom:6px"><div style="height:100%;width:' + pct + '%;background:' + barColor + '"></div></div>' +
+      '<div class="muted" style="font-size:12px">Rincian: ' + ops + '</div>' +
+      '<div class="muted" style="font-size:11px;margin-top:4px">' + esc(q.reset_note || '') + '</div>';
+  }).catch(function (e) { box.textContent = 'Gagal memuat kuota YT: ' + (e.message || e); });
+}
+
 // ---- YouTube Outlier & Small-Channel Breakout Research ----
 var ytOutlierCache = [];
+var ytOutlierLastMeta = null;
 var ytOutlierSuggestTimer = null;
 var ytOutlierAiCache = {}; // idx -> ideas[]
 
@@ -3176,6 +3227,7 @@ function runYtOutlierSearch(forceRefresh) {
     if (st) st.textContent = 'Masukkan kata kunci niche terlebih dahulu.';
     return;
   }
+  var pages = parseInt(document.getElementById('yto-pages') ? document.getElementById('yto-pages').value : '1', 10) || 1;
   var payload = {
     query: q,
     duration: document.getElementById('yto-duration').value,
@@ -3185,10 +3237,11 @@ function runYtOutlierSearch(forceRefresh) {
     max_subs: parseInt(document.getElementById('yto-max-subs').value || '0', 10) || 0,
     min_views: parseInt(document.getElementById('yto-min-views').value || '0', 10) || 0,
     region: document.getElementById('yto-region').value || '',
+    pages: pages,
     refresh: !!forceRefresh,
   };
-  if (st) st.textContent = 'Mencari video outlier di YouTube Data API v3…';
-  if (box) box.innerHTML = '<div class="muted">Memindai hingga 50 video &amp; memeriksa jumlah subscriber channel…</div>';
+  if (st) st.textContent = 'Mencari video outlier di YouTube Data API v3 (' + pages + ' halaman)…';
+  if (box) box.innerHTML = '<div class="muted">Memindai hingga ' + (pages * 50) + ' video &amp; memeriksa jumlah subscriber channel…</div>';
   ytOutlierAiCache = {};
 
   api('/api/yt/outlier-search', {
@@ -3201,12 +3254,16 @@ function runYtOutlierSearch(forceRefresh) {
       if (box) box.innerHTML = '';
       return;
     }
-    ytOutlierCache = d.items || [];
-    var quotaTxt = d.cached ? '⚡ Dari cache (0 unit)' : ('📡 Live API (' + (d.quota_cost || 102) + ' unit)');
+    ytOutlierLastMeta = d;
+    var exactItems = d.items || [];
+    var nearItems = d.near_matches || [];
+    ytOutlierCache = exactItems.length ? exactItems : nearItems;
+    var quotaTxt = d.cached ? '⚡ Dari cache (0 unit)' : ('📡 Live API (' + (d.quota_cost || 102) + ' unit · ' + (d.pages_fetched || 1) + ' hal)');
     if (st) {
       st.innerHTML = 'Ditemukan <b>' + d.matched_count + '</b> video breakout dari <b>' + d.total_scanned +
         '</b> video dipindai · ' + quotaTxt + ' · Sub &le; ' + (d.filters.max_subs || 'bebas') +
-        ' · Views &ge; ' + fmtCompactNum(d.filters.min_views);
+        ' · Views &ge; ' + fmtCompactNum(d.filters.min_views) +
+        (d.smallest_subs_scanned != null ? (' · Channel terkecil: <b>' + d.smallest_subs_scanned.toLocaleString('id-ID') + ' subs</b>') : '');
     }
     renderYtOutlierResults();
   }).catch(function (e) {
@@ -3215,14 +3272,40 @@ function runYtOutlierSearch(forceRefresh) {
   });
 }
 
+function ytOutlierQuickFilter(maxSubs, pagesOverride) {
+  var subInp = document.getElementById('yto-max-subs');
+  if (subInp && maxSubs !== null && maxSubs !== undefined) subInp.value = String(maxSubs);
+  var pSel = document.getElementById('yto-pages');
+  if (pSel && pagesOverride) pSel.value = String(pagesOverride);
+  runYtOutlierSearch(false);
+}
+
 function renderYtOutlierResults() {
   var box = document.getElementById('yto-results');
   if (!box) return;
+  var meta = ytOutlierLastMeta || {};
+  var isNearMode = (meta.matched_count === 0) && ytOutlierCache.length > 0;
+  var bannerHtml = '';
+  if (meta.matched_count === 0) {
+    var smallestTxt = meta.smallest_subs_scanned != null
+      ? ('Channel terkecil di <b>' + (meta.total_scanned || 0) + '</b> video ini memiliki <b>' + meta.smallest_subs_scanned.toLocaleString('id-ID') + ' subs</b> (tidak ada yang &le; ' + ((meta.filters && meta.filters.max_subs) || 0).toLocaleString('id-ID') + ' subs).')
+      : 'Tidak ada channel kecil yang cocok dengan filter durasi/views saat ini.';
+    var nextCap = (meta.smallest_subs_scanned && meta.smallest_subs_scanned > 5000) ? Math.ceil(meta.smallest_subs_scanned / 1000) * 1000 : 5000;
+    bannerHtml = '<div class="note" style="margin-bottom:10px">' +
+      '<div>' + smallestTxt + '</div>' +
+      '<div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap">' +
+        '<button type="button" class="primary" onclick="ytOutlierQuickFilter(' + nextCap + ', null)">⬆️ Naikkan ke &le; ' + nextCap.toLocaleString('id-ID') + ' subs (0 kuota)</button>' +
+        '<button type="button" class="ghost" onclick="ytOutlierQuickFilter(0, null)">👁 Tampilkan Semua ' + (meta.total_scanned || 0) + ' Video (0 kuota)</button>' +
+        ((meta.pages_fetched || 1) < 3 ? '<button type="button" class="ghost" onclick="ytOutlierQuickFilter(null, 3)">🔍 Deep Scan 150 Video (3 hal)</button>' : '') +
+      '</div>' +
+      (isNearMode ? '<div class="muted" style="margin-top:6px;font-size:12px">Di bawah ini langsung ditampilkan <b>' + ytOutlierCache.length + ' kandidat channel terkecil terdekat</b> dari hasil scan ini:</div>' : '') +
+    '</div>';
+  }
   if (!ytOutlierCache.length) {
-    box.innerHTML = '<div class="note">Tidak ada channel kecil yang cocok dengan batas Maks. Subscriber / Min. Views ini. Coba naikkan <b>Maks. Subscriber</b> (mis. 5000) atau turunkan <b>Min. Views</b> — ubah filter tidak memakan kuota tambahan (0 unit dari cache).</div>';
+    box.innerHTML = bannerHtml || '<div class="note">Tidak ada video yang cocok dengan filter saat ini.</div>';
     return;
   }
-  box.innerHTML = ytOutlierCache.map(function (v, idx) {
+  box.innerHTML = bannerHtml + ytOutlierCache.map(function (v, idx) {
     var subLbl = v.hidden_subs ? 'Sub tersembunyi' : (fmtCompactNum(v.subscribers) + ' subs');
     var ratioBadge = v.outlier_ratio != null
       ? '<span class="badge ' + (v.outlier_ratio >= 10 ? 'b-posted' : 'b-queued') + '">🔥 ' + esc(v.outlier_ratio) + 'x Breakout</span>'
