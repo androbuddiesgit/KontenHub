@@ -84,7 +84,6 @@
           <button data-subtab="videos">🎬 Video NAS</button>
           <button data-subtab="create">➕ Buat Job</button>
           <button data-subtab="bank">💡 Bank Konten</button>
-          <button data-subtab="outlier">🎯 Riset Outlier YT</button>
           <button data-subtab="ai">✨ AI Caption</button>
         </div>
 
@@ -178,53 +177,31 @@
         <div id="sub-content-create" class="hidden">
           <div class="card">
             <h2>Buat Job Baru</h2>
-            <label style="display:block;margin-top:4px">Target (bisa pilih lebih dari satu untuk Video; pilih Blogger khusus Artikel Teks)</label>
-            <div id="f-targets-box" class="row" style="margin:6px 0 10px"></div>
-
-            <div id="videoFileWrap">
-              <label>Video (dari NAS)</label>
-              <input id="f-file" list="videoList2" placeholder="videos/moodbyte-platformer/2026-12-04-x.mp4" onchange="showFormPreview(this.value)">
-              <datalist id="videoList2"></datalist>
-              <div id="previewCard" class="hidden" style="margin-top:10px">
-                <video id="previewVideo" controls preload="metadata" playsinline style="width:100%;max-height:360px;background:#000;border-radius:12px"></video>
-                <p class="muted" id="previewMeta" style="margin:6px 0 0"></p>
-              </div>
+            <label>Video (dari NAS)</label>
+            <input id="f-file" list="videoList2" placeholder="videos/moodbyte-platformer/2026-12-04-x.mp4" onchange="showFormPreview(this.value)">
+            <datalist id="videoList2"></datalist>
+            <div id="previewCard" class="hidden" style="margin-top:10px">
+              <video id="previewVideo" controls preload="metadata" playsinline style="width:100%;max-height:360px;background:#000;border-radius:12px"></video>
+              <p class="muted" id="previewMeta" style="margin:6px 0 0"></p>
             </div>
 
-            <label>Judul</label><input id="f-title" placeholder="Judul video atau judul artikel blog" oninput="schedulePrecheckDebounced()">
+            <label style="display:block;margin-top:8px">Target (bisa pilih lebih dari satu)</label>
+            <div id="f-targets-box" class="row" style="margin:6px 0"></div>
+
+            <label>Judul</label><input id="f-title" placeholder="Judul video" oninput="schedulePrecheckDebounced()">
+            <div class="row" style="justify-content:space-between;margin-top:4px">
+              <label style="margin:0">Caption / Deskripsi</label>
+              <div class="row">
+                <button type="button" class="ghost" onclick="generateJobCopyAi('create')">✨ Buat Judul &amp; Deskripsi AI</button>
+                <button type="button" class="ghost" onclick="insertTemplateIntoForm()">＋ Sisipkan Template CTA/Hashtag</button>
+              </div>
+            </div>
+            <div class="row" style="margin:4px 0">
+              <input id="f-ai-brief" placeholder="Arahan singkat untuk Otak AI (opsional, mis. fokus hook penasaran untuk Page FB…)" style="flex:1;margin:0">
+              <span id="f-ai-msg" class="muted"></span>
+            </div>
             <div id="destRuleHint" class="muted" style="margin:4px 0"></div>
-
-            <div id="videoCaptionWrap">
-              <div class="row" style="justify-content:space-between;margin-top:4px">
-                <label style="margin:0">Caption / Deskripsi</label>
-                <div class="row">
-                  <button type="button" class="ghost" onclick="generateJobCopyAi('create')">✨ Buat Judul &amp; Deskripsi AI</button>
-                  <button type="button" class="ghost" onclick="insertTemplateIntoForm()">＋ Sisipkan Template CTA/Hashtag</button>
-                </div>
-              </div>
-              <div class="row" style="margin:4px 0">
-                <input id="f-ai-brief" placeholder="Arahan singkat untuk Otak AI (opsional, mis. fokus hook penasaran untuk Page FB…)" style="flex:1;margin:0">
-                <span id="f-ai-msg" class="muted"></span>
-              </div>
-              <textarea id="f-caption" rows="4" placeholder="Caption (FB) atau deskripsi (YT)"></textarea>
-            </div>
-
-            <div id="bloggerFields" class="hidden">
-              <div class="row" style="justify-content:space-between;margin-top:6px">
-                <label style="margin:0">Konten Artikel (HTML — atau upload file <code>.md</code> / <code>.html</code>)</label>
-                <div class="row">
-                  <label class="ghost" style="cursor:pointer;margin:0">📄 Upload .md / .html <input type="file" id="f-md-file" accept=".md,.markdown,.html,.htm,text/markdown,text/html,text/plain" style="display:none" onchange="importArticleFile(this,'f-content','f-title','f-article-msg')"></label>
-                  <button type="button" class="ghost" onclick="toggleArticlePreview('f-content','f-article-preview')">👁️ Preview Artikel</button>
-                </div>
-              </div>
-              <span id="f-article-msg" class="muted"></span>
-              <textarea id="f-content" rows="10" placeholder="<h2>Pendahuluan</h2>&#10;<p>Tulis atau tempel konten HTML artikel di sini…</p>"></textarea>
-              <div id="f-article-preview" class="card hidden" style="margin-top:8px;background:#fff;border:1px solid var(--border)"></div>
-              <label>Label Blogger (pisah koma)</label>
-              <input id="f-labels" placeholder="cth: AI, Teknologi, Tutorial">
-              <label style="display:block;margin:6px 0"><input type="checkbox" id="f-is-draft" style="width:auto"> Simpan sebagai Draf di Blogger (tidak langsung publish ke publik)</label>
-              <div class="note">ℹ️ <b>Artikel Blogger (v1):</b> mendukung teks HTML &amp; URL gambar eksternal yang sudah di-host (upload gambar langsung ke Blogger belum tersedia / deferred). Destinasi Blogger <b>wajib</b> melalui <code>pending_approval</code> (hanya Yogi/Jkowi yang dapat approve; Teddai QC/revisi).</div>
-            </div>
+            <textarea id="f-caption" rows="4" placeholder="Caption (FB) atau deskripsi (YT)"></textarea>
 
             <div id="ytFields" class="hidden">
               <label>Tags (pisah koma, untuk YT)</label><input id="f-tags" placeholder="motivasi, short, moodbyte">
@@ -273,8 +250,8 @@
 
             <label style="display:block;margin:8px 0"><input type="checkbox" id="f-dry" style="width:auto"> Dry run (tes tanpa posting)</label>
             <div class="row" style="margin-top:8px">
-              <button id="btnCreateQueued" class="primary" onclick="createJob('queued')">＋ Masuk Antrean</button>
-              <button class="ghost" onclick="createJob('pending_approval')">📝 Ajukan Review</button>
+              <button class="primary" onclick="createJob('queued')">＋ Masuk Antrean</button>
+              <button class="ghost" onclick="createJob('pending_approval')">📝 Ajukan Review Owner</button>
               <button class="ghost" onclick="createJob('draft')">💾 Simpan Draft</button>
               <span id="cmsg" class="muted"></span>
             </div>
@@ -327,105 +304,6 @@
               </div>
             </details>
             <div id="contentBankList" class="muted" style="margin-top:12px">memuat…</div>
-          </div>
-        </div>
-
-        <!-- 2e. Riset Outlier YouTube (Channel Kecil, Views Tinggi) -->
-        <div id="sub-content-outlier" class="hidden">
-          <div class="card">
-            <h2 style="margin:0">🎯 Riset Outlier YouTube (Channel Kecil, Views Tinggi)</h2>
-            <p class="muted" style="margin:4px 0 12px">Cari kata kunci niche → pilih saran pencarian teratas YouTube (0 kuota) → filter durasi, tanggal upload, &amp; batas subscriber (mis. &le; 2.000 sub tapi views ribuan/jutaan) → simpan ke Bank Konten atau kirim jadi Tugas agen YouTube.</p>
-
-            <div class="row" style="align-items:flex-end">
-              <div style="flex:2;min-width:220px">
-                <label>Kata Kunci Niche YouTube</label>
-                <input id="yto-query" placeholder="Ketik niche (cth: Dangdut, AI tutorial, Persib, retro motivation)" oninput="onYtOutlierQueryInput()" onkeydown="if(event.key==='Enter'){event.preventDefault();runYtOutlierSearch(false);}">
-              </div>
-              <div style="min-width:130px">
-                <label>Region</label>
-                <select id="yto-region" onchange="fetchYtOutlierSuggestions()">
-                  <option value="ID" selected>Indonesia (ID)</option>
-                  <option value="US">United States (US)</option>
-                  <option value="">Global</option>
-                </select>
-              </div>
-              <button class="ghost" type="button" onclick="fetchYtOutlierSuggestions()">💡 Saran YT</button>
-              <button class="primary" type="button" onclick="runYtOutlierSearch(false)">🔍 Cari Outlier</button>
-            </div>
-
-            <div id="yto-suggest-box" class="row hidden" style="margin-top:8px;gap:6px;flex-wrap:wrap"></div>
-
-            <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
-              <div style="flex:1;min-width:165px">
-                <label>Duration</label>
-                <select id="yto-duration">
-                  <option value="long" selected>Over 20 Menit (Long)</option>
-                  <option value="short">&le; 3 Menit (Shorts)</option>
-                  <option value="medium">4 – 20 Menit (Medium)</option>
-                  <option value="any">Semua Durasi</option>
-                </select>
-              </div>
-              <div style="flex:1;min-width:155px">
-                <label>Upload Date</label>
-                <select id="yto-upload-date">
-                  <option value="this_month" selected>Bulan Ini (30 hari)</option>
-                  <option value="this_week">Minggu Ini (7 hari)</option>
-                  <option value="3_months">3 Bulan Terakhir</option>
-                  <option value="this_year">Tahun Ini</option>
-                  <option value="any">Semua Waktu</option>
-                </select>
-              </div>
-              <div style="flex:1;min-width:165px">
-                <label>Prioritize (API Order)</label>
-                <select id="yto-order">
-                  <option value="viewCount" selected>Popularity (Views)</option>
-                  <option value="relevance">Relevance</option>
-                  <option value="date">Terbaru (Date)</option>
-                </select>
-              </div>
-              <div style="flex:1;min-width:165px">
-                <label>Urutkan Hasil</label>
-                <select id="yto-sort" onchange="onYtOutlierSortChange()">
-                  <option value="views" selected>Views Terbanyak</option>
-                  <option value="ratio">Breakout Ratio (Views &divide; Subs)</option>
-                  <option value="newest">Upload Terbaru</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap;align-items:flex-end">
-              <div style="width:155px">
-                <label>Maks. Subscriber (0 = bebas)</label>
-                <input id="yto-max-subs" type="number" min="0" step="100" value="2000">
-              </div>
-              <div style="width:155px">
-                <label>Min. Views</label>
-                <input id="yto-min-views" type="number" min="0" step="500" value="1000">
-              </div>
-              <div style="width:175px">
-                <label>Kedalaman Scan</label>
-                <select id="yto-pages">
-                  <option value="1" selected>50 video (1 hal · 102u)</option>
-                  <option value="2">100 video (2 hal · 204u)</option>
-                  <option value="3">150 video (3 hal · 306u)</option>
-                </select>
-              </div>
-              <div style="flex:1;min-width:190px">
-                <label>Target Channel YT (Bank/Tugas)</label>
-                <select id="yto-target" onchange="onYtOutlierTargetChange()"></select>
-              </div>
-              <div style="width:170px">
-                <label>Agen Penerima Tugas</label>
-                <select id="yto-assignee"></select>
-              </div>
-              <button class="ghost" type="button" onclick="runYtOutlierSearch(true)" title="Paksa ambil data baru dari YouTube API (102 unit)">↻ Segarkan API</button>
-            </div>
-
-            <div class="note" style="margin-top:10px;font-size:12px">
-              <b>Hemat kuota YouTube API v3:</b> 1 pencarian baru = <b>102 unit</b> (50 video) dari 10.000 unit/hari. Mengubah <i>Maks. Subscriber</i>, <i>Min. Views</i>, atau <i>Urutkan Hasil</i> dalam 30 menit memakai <b>cache lokal (0 unit)</b>.
-            </div>
-            <div id="yto-status" class="muted" style="margin-top:8px"></div>
-            <div id="yto-results" style="margin-top:12px"></div>
           </div>
         </div>
 
@@ -483,27 +361,15 @@
             <input type="hidden" id="ej-target">
             <input type="hidden" id="ej-file">
             <label>Judul</label><input id="ej-title">
-            <div id="ej-video-caption-wrap">
-              <div class="row" style="justify-content:space-between;margin-top:4px">
-                <label style="margin:0">Caption / Deskripsi</label>
-                <button type="button" class="ghost" onclick="generateJobCopyAi('edit')">✨ Buat / Rapikan Deskripsi &amp; Hashtag AI</button>
-              </div>
-              <div class="row" style="margin:4px 0">
-                <input id="ej-ai-brief" placeholder="Instruksi perbaikan ke Otak AI (opsional, mis. perkuat opening hook / CTA)" style="flex:1;margin:0">
-                <span id="ej-ai-msg" class="muted"></span>
-              </div>
-              <textarea id="ej-caption" rows="4"></textarea>
+            <div class="row" style="justify-content:space-between;margin-top:4px">
+              <label style="margin:0">Caption / Deskripsi</label>
+              <button type="button" class="ghost" onclick="generateJobCopyAi('edit')">✨ Buat / Rapikan Deskripsi &amp; Hashtag AI</button>
             </div>
-            <div id="ej-blogger-fields" class="hidden">
-              <div class="row" style="justify-content:space-between;margin-top:4px">
-                <label style="margin:0">Konten Artikel (HTML)</label>
-                <button type="button" class="ghost" onclick="toggleArticlePreview('ej-content','ej-article-preview')">👁️ Preview Artikel</button>
-              </div>
-              <textarea id="ej-content" rows="8"></textarea>
-              <div id="ej-article-preview" class="card hidden" style="margin-top:6px;background:#fff;border:1px solid var(--border)"></div>
-              <label>Label Blogger (pisah koma)</label><input id="ej-labels" placeholder="AI, Teknologi, Tutorial">
-              <label style="display:block;margin:6px 0"><input type="checkbox" id="ej-is-draft" style="width:auto"> Simpan sebagai Draf di Blogger</label>
+            <div class="row" style="margin:4px 0">
+              <input id="ej-ai-brief" placeholder="Instruksi perbaikan ke Otak AI (opsional, mis. perkuat opening hook / CTA)" style="flex:1;margin:0">
+              <span id="ej-ai-msg" class="muted"></span>
             </div>
+            <textarea id="ej-caption" rows="4"></textarea>
             <div id="ej-yt-fields">
               <label>Tags (pisah koma)</label><input id="ej-tags">
               <div class="row">
@@ -557,13 +423,9 @@
                 <option value="pending_approval">Menunggu Approval</option>
                 <option value="draft">Draft</option>
                 <option value="queued">Queued</option>
-                <option value="uploading">Uploading (Pre-upload)</option>
-                <option value="scheduled_on_platform">Terjadwal di Platform</option>
                 <option value="posting">Posting</option>
                 <option value="posted">Posted</option>
-                <option value="posted_unverified">Posted (Unverified)</option>
                 <option value="failed">Failed</option>
-                <option value="cancelled">Dibatalkan</option>
                 <option value="dry_run_ok">Dry Run OK</option>
               </select>
               <button class="ghost" onclick="loadJobs()">↻ Refresh</button>
@@ -815,8 +677,8 @@
         <div class="card">
           <div class="row" style="justify-content:space-between">
             <div>
-              <h2 style="margin:0">🔐 Monitor Kesehatan Token (YT &amp; Blogger 7-Hari · FB Page) &amp; Fallback Drive</h2>
-              <p class="muted" style="margin:4px 0 0">Peringatan 2 hari sebelum refresh token Google (YouTube &amp; Blogger) kedaluwarsa (mode Testing Google 7 hari), cek live FB Page, dan status fallback Google Drive.</p>
+              <h2 style="margin:0">🔐 Monitor Kesehatan Token (YT 7-Hari &amp; FB Page) &amp; Fallback Drive</h2>
+              <p class="muted" style="margin:4px 0 0">Refresh token Google long-lived (OAuth In production, tanpa batas 7 hari). Status ditentukan tes live OAuth + cek live FB Page, plus status fallback Google Drive.</p>
             </div>
             <div class="row">
               <button class="ghost" onclick="loadTokenHealth(false)">↻ Refresh</button>
@@ -825,16 +687,6 @@
           </div>
           <div id="tokenHealthBox" class="muted" style="margin-top:10px">memuat…</div>
           <div id="tokenHealthOauthBox" style="margin-top:8px"></div>
-        </div>
-        <div class="card">
-          <div class="row" style="justify-content:space-between">
-            <div>
-              <h2 style="margin:0">📊 Kuota YouTube Data API v3 (Reset Tengah Malam PT)</h2>
-              <p class="muted" style="margin:4px 0 0"><code>videos.insert</code> = 1.600 unit · Cadangan aman 1.800 unit agar pre-upload tidak mengganggu upload lain hari ini.</p>
-            </div>
-            <button class="ghost" onclick="loadYtQuota()">↻ Refresh Kuota</button>
-          </div>
-          <div id="ytQuotaBox" class="muted" style="margin-top:10px">memuat…</div>
         </div>
         <div class="card"><h2>Pemakaian AI per Agen</h2><div id="aiUsageTable" class="muted">memuat…</div></div>
         <div class="card">
