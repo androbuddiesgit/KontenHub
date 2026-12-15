@@ -865,7 +865,11 @@ async function handleEditJob(req, res, ctx) {
   // Gerbang keras saat edit mengganti file/destinasi, atau mengosongkan thumbnail job yang sudah antre/terjadwal
   if (body.file !== undefined || body.target !== undefined) {
     const gateErr = checkYouTubeJobGate(
-      { file: body.file !== undefined ? body.file : job.file, thumbnail: mergedValidation.thumbnail },
+      {
+        file: body.file !== undefined ? body.file : job.file,
+        thumbnail: mergedValidation.thumbnail,
+        isShort: mergedValidation.isShort,
+      },
       dest,
       { requireThumbnail: ['queued', 'scheduled_on_platform'].includes(job.status) }
     );
@@ -1124,6 +1128,8 @@ route('POST', '/api/jobs/:id/retry', (req, res, ctx) => {
   if (isBloggerTarget(job.target) && job.status === 'draft' && !canUserApprove(ctx.user, job)) {
     return sendJson(res, 403, { error: 'job Blogger wajib diajukan review (pending_approval) dan disetujui yogi/jkowi terlebih dahulu' });
   }
+  const gateErr = checkYouTubeJobGate(job, getDestination(job.target), { requireThumbnail: true });
+  if (gateErr) return sendJson(res, 400, { error: gateErr });
   job.status = 'queued';
   job.retry_count = 0;
   delete job.retry_after;
@@ -1183,6 +1189,10 @@ route('POST', '/api/jobs/:id/post', async (req, res, ctx) => {
   }
   const body = await readBody(req);
   const forceLive = body.live === true || (job.status === 'dry_run_ok' && body.live !== false);
+  if (forceLive || !job.dry_run) {
+    const gateErr = checkYouTubeJobGate(job, getDestination(job.target), { requireThumbnail: true });
+    if (gateErr) return sendJson(res, 400, { error: gateErr });
+  }
   const isAsync = ctx.url.searchParams.get('async') === '1';
   if (isAsync) {
     executeJob(job, { forceLive, noAutoRetry: true }).catch(e => {
