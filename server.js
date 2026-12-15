@@ -20,7 +20,7 @@ const {
   buildSessionCookie, authenticate, getOnlineUsers,
 } = require('./lib/auth');
 const {
-  listJobs, getJob, saveJob, deleteJobFile, addJob, applyJobPatch, validateYouTubeJobInput,
+  listJobs, getJob, saveJob, deleteJobFile, addJob, applyJobPatch, validateYouTubeJobInput, checkYouTubeJobGate,
   summarizeJobForList, archiveOldPostedJobs, listArchivedJobs, getStoreCacheStats,
   listMessages, getMessage, saveMessage, deleteMessageFile, addMessage,
   listDiscussions, getDiscussion, deleteDiscussionFile, addDiscussion, markChannelRead, countUnreadDiscussions,
@@ -752,11 +752,15 @@ route('POST', '/api/queue', async (req, res, ctx) => {
   }
 
   // Validasi YouTube sebelum membuat job: judul maks 100 karakter, thumbnail wajib untuk long-form
+  // + gerbang keras: vertikal 9:16 maks 170 detik (metadata MP4 di NAS, fail-closed);
+  // thumbnail wajib bila job langsung queued (pending_approval/draft boleh dilengkapi dulu)
   if (!hasBlogger) {
     for (const t of targets) {
       const dObj = getDestination(t);
       const ytErr = validateYouTubeJobInput(body, dObj);
       if (ytErr) return sendJson(res, 400, { error: ytErr });
+      const gateErr = checkYouTubeJobGate(body, dObj, { requireThumbnail: initialStatus === 'queued' });
+      if (gateErr) return sendJson(res, 400, { error: gateErr });
     }
   }
 
@@ -858,6 +862,22 @@ async function handleEditJob(req, res, ctx) {
   };
   const ytErr = validateYouTubeJobInput(mergedValidation, dest);
   if (ytErr) return sendJson(res, 400, { error: ytErr });
+  // Gerbang keras saat edit mengganti file/destinasi, atau mengosongkan thumbnail job yang sudah antre/terjadwal
+  if (body.file !== undefined || body.target !== undefined) {
+    const gateErr = checkYouTubeJobGate(
+      { file: body.file !== undefined ? body.file : job.file, thumbnail: mergedValidation.thumbnail },
+      dest,
+      { requireThumbnail: ['queued', 'scheduled_on_platform'].includes(job.status) }
+    );
+    if (gateErr) return sendJson(res, 400, { error: gateErr });
+  } else if (['queued', 'scheduled_on_platform'].includes(job.status) &&
+      body.thumbnail !== undefined && !String(mergedValidation.thumbnail || '').trim() &&
+      dest && dest.platform === 'youtube') {
+    return sendJson(res, 400, {
+      error: 'Gerbang YouTube (' + dest.id + '): field thumbnail tidak boleh dikosongkan pada job berstatus ' +
+        job.status + ' — thumbnail hook wajib ada sebelum tayang',
+    });
+  }
 
   const prevSched = job.scheduled_at || null;
   const prevThumb = job.thumbnail || null;
@@ -1124,6 +1144,10 @@ route('POST', '/api/jobs/:id/duplicate', (req, res, ctx) => {
     ? listJobs().find(j => j.target === job.target && String(j.title || '') === String(job.title || '') && ['queued', 'posting', 'pending_approval'].includes(j.status))
     : listJobs().find(j => j.file === job.file && j.target === job.target && ['queued', 'posting', 'pending_approval'].includes(j.status));
   if (dup) return sendJson(res, 409, { error: 'job serupa sudah ada di antrean: ' + dup.id + ' (' + dup.status + ')', job: dup });
+  if (!isArt) {
+    const gateErr = checkYouTubeJobGate(job, getDestination(job.target), { requireThumbnail: true });
+    if (gateErr) return sendJson(res, 400, { error: gateErr });
+  }
   const rule = getDestinationRule(job.target);
   const copy = addJob(isArt ? {
     job_type: 'article',
